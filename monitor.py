@@ -29,16 +29,19 @@ def log(*args):
 
 
 class Net:
-    """HTTP-клиент с пулом потоков, паузами между стартами, ретраями и backoff при 429/403.
+    """HTTP-клиент с пулом потоков, паузами между стартами, ретраями и backoff при 429/403/401.
     HTTPS_PROXY / HTTP_PROXY подхватываются библиотекой requests автоматически."""
 
-    def __init__(self, workers=6, delay=0.6):
+    def __init__(self, workers=5, delay=0.6, search_delay=1.6):
         self.limit = max(1, int(workers))
         self.delay = max(0.1, float(delay))
+        self.search_delay = max(self.delay, float(search_delay))
         self.active = 0
         self.next_ts = 0.0
+        self.next_search_ts = 0.0
         self.cond = threading.Condition()
         self.lock = threading.Lock()
+        self.search_lock = threading.Lock()
         self.local = threading.local()
         self.blocks = 0
 
@@ -49,16 +52,25 @@ class Net:
             self.local.session = s
         return self.local.session
 
+    def _reset_session(self):
+        if hasattr(self.local, "session"):
+            try:
+                self.local.session.close()
+            except Exception:
+                pass
+            del self.local.session
+
     def _throttle(self, status_code):
         with self.cond:
-            self.limit = max(1, self.limit // 2)
+            self.limit = max(1, self.limit - 1 if self.limit <= 3 else self.limit // 2)
             self.cond.notify_all()
         with self.lock:
-            self.delay = min(self.delay * 1.8, 10.0)
+            self.delay = min(self.delay * 1.6, 10.0)
+            self.search_delay = min(self.search_delay * 1.6, 12.0)
             self.blocks += 1
-        log(f"!! HTTP {status_code}: замедляемся (потоков={self.limit}, пауза={self.delay:.1f}с)")
+        log(f"!! HTTP {status_code}: замедляемся (потоков={self.limit}, пауза={self.delay:.1f}с, поиск={self.search_delay:.1f}с)")
 
-    def get_json(self, url, params=None, tries=6, timeout=30):
+    def get_json(self, url, params=None, tries=6, timeout=30, is_search=False):
         last_err = None
         for attempt in range(tries):
             code = 0
@@ -68,6 +80,14 @@ class Net:
                     self.cond.wait()
                 self.active += 1
             try:
+                if is_search:
+                    with self.search_lock:
+                        now = time.time()
+                        slot = max(now, self.next_search_ts)
+                        self.next_search_ts = slot + self.search_delay
+                    wait_s = slot - now
+                    if wait_s > 0:
+                        time.sleep(wait_s)
                 with self.lock:
                     now = time.time()
                     slot = max(now, self.next_ts)
@@ -89,9 +109,13 @@ class Net:
                     return resp.json()
                 except ValueError as exc:
                     last_err = exc
-            elif code in (429, 403):
+            elif code in (401, 429, 403):
+                self._reset_session()
                 self._throttle(code)
                 last_err = RuntimeError(f"HTTP {code}")
+                backoff = min(75.0, 5.0 * (attempt + 1) + random.uniform(1.0, 3.0))
+                time.sleep(backoff)
+                continue
             elif code:
                 last_err = RuntimeError(f"HTTP {code}")
 
@@ -168,7 +192,7 @@ def run_search(net, dep_id, cnt_id, adults, ages, meal_code, d1, d2, n1, n2,
     if region_ids:
         params["regions"] = ",".join(str(r) for r in region_ids)
 
-    start_resp = net.get_json(C.TV_SEARCH_URL, params=params)
+    start_resp = net.get_json(C.TV_SEARCH_URL, params=params, tries=7, is_search=True)
     res = start_resp.get("result") or {}
     rid = res.get("requestid")
     if not rid:
@@ -717,34 +741,49 @@ def build_country_candidates(country_name, country_id, cities, cache, cfg, rates
             candidates.extend(best_pair.values())
 
     candidates.sort(key=lambda c: c["total_price_rub"])
-    # Оставляем самый дешёвый вариант на каждый уникальный отель
-    by_hotel = []
-    seen_hotels = set()
+    # Оставляем самый дешёвый вариант на каждую связку (отель, город, оператор, дата, ночи),
+    # чтобы при отбраковке плохой стыковки одного оператора сохранялись альтернативы других городов/операторов
+    deduped = []
+    seen_keys = set()
     for c in candidates:
-        if c["hotel_id"] in seen_hotels:
+        dk = (c["hotel_id"], c["dep_id"], c["op"], c["dt"], c["nt"])
+        if dk in seen_keys:
             continue
-        seen_hotels.add(c["hotel_id"])
-        by_hotel.append(c)
-    return by_hotel
+        seen_keys.add(dk)
+        deduped.append(c)
+    return deduped
 
 
 def enrich_country_finalists(net, country_name, unique_candidates, cfg, hotel_cache, hotel_cache_lock):
     """Для топ-финалистов страны дозагружает карточку отеля (пляж/шаттл/координаты)
-    и полноценно дожидается сегментов перелётов (polling до 45–60 сек)."""
+    и полноценно дожидается сегментов перелётов (polling до 45–65 сек).
+    Кэширует отбракованные профили перелётов (город+курорт+оператор+дата+ночи),
+    чтобы не тратить лимит на десятки отелей с одной и той же длинной стыковкой."""
     top_n = int(cfg.get("top_n", 3))
-    max_fin = max(top_n, int(cfg.get("finalists_per_country", 8)))
+    max_fin = max(top_n, int(cfg.get("finalists_per_country", 20)))
     exclude_shuttle = bool(cfg.get("exclude_shuttle_beaches", False))
     max_stops = int(cfg.get("max_stops", 2))
     max_layover = float(cfg.get("max_layover_hours", 8.0))
     soft_flight = bool(cfg.get("soft_flight_filter", True))
-    poll_timeout = int(cfg.get("flight_poll_timeout_sec", 56))
+    poll_timeout = int(cfg.get("flight_poll_timeout_sec", 65))
     poll_interval = int(cfg.get("flight_poll_interval_sec", 4))
 
     chosen = []
+    chosen_hotels = set()
+    rejected_profiles = set()
     checked = 0
+    skipped_by_profile = 0
+
     for c in unique_candidates:
         if checked >= max_fin or len(chosen) >= top_n:
             break
+        if c["hotel_id"] in chosen_hotels:
+            continue
+        f_profile = (c["dep_id"], c["region_id"], c["op"], c["dt"], c["nt"])
+        if f_profile in rejected_profiles:
+            skipped_by_profile += 1
+            continue
+
         checked += 1
         log(f"[{country_name}] Финалист #{checked}: {c['hotel']} ({c['departure_city']}, {fmt_int(c['total_price_rub'])} ₽, {c['op']})...")
 
@@ -813,7 +852,8 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, hotel_ca
             }
         else:
             if fl["stops"] > max_stops or fl["max_layover_hours"] > max_layover:
-                log(f"  ✖ Отфильтрован по перелёту: пересадок={fl['stops']}, стыковка={fl['max_layover_hours']}ч")
+                rejected_profiles.add(f_profile)
+                log(f"  ✖ Отфильтрован по перелёту: пересадок={fl['stops']}, стыковка={fl['max_layover_hours']}ч (профиль рейса закэширован)")
                 continue
 
         resort = c["region"]
@@ -868,6 +908,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, hotel_ca
             "tour_url_room1": c["tour_url_room1"],
             "tour_url_room2": c["tour_url_room2"],
         }
+        chosen_hotels.add(c["hotel_id"])
         chosen.append(card)
         log(
             f"  ✓ #{card['rank']}: {fmt_int(card['total_price_rub'])} ₽ | {card['hotel_name']} "
@@ -875,6 +916,8 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, hotel_ca
             f"{card['beach_badge']}"
         )
 
+    if skipped_by_profile:
+        log(f"[{country_name}] Пропущено по кэшу плохих стыковок: {skipped_by_profile} кандидатов")
     return chosen
 
 

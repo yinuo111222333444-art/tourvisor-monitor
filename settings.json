@@ -46,9 +46,9 @@
   "max_layover_hours": 8,
   "soft_flight_filter": true,
   "top_n": 3,
-  "finalists_per_country": 8,
+  "finalists_per_country": 20,
   "flight_poll_timeout_sec": 65,
   "flight_poll_interval_sec": 4,
-  "max_workers": 6,
+  "max_workers": 5,
   "request_delay_sec": 0.6
 }
