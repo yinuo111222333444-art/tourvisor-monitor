@@ -30,9 +30,11 @@ def log(*args):
 
 class Net:
     """HTTP-клиент с пулом потоков, паузами между стартами, ретраями и backoff при 429/403/401.
+    Разделяет лимитер стартов modsearch.php (tourvisor.ru) и опроса результатов (search3.tourvisor.ru),
+    чтобы временный 401 cooldown на modsearch.php не тормозил уже запущенные поиски.
     HTTPS_PROXY / HTTP_PROXY подхватываются библиотекой requests автоматически."""
 
-    def __init__(self, workers=5, delay=0.6, search_delay=1.6):
+    def __init__(self, workers=6, delay=0.6, search_delay=2.8):
         self.limit = max(1, int(workers))
         self.delay = max(0.1, float(delay))
         self.search_delay = max(self.delay, float(search_delay))
@@ -60,34 +62,44 @@ class Net:
                 pass
             del self.local.session
 
-    def _throttle(self, status_code):
+    def _throttle(self, status_code, is_search=False):
+        with self.lock:
+            self.blocks += 1
+        if is_search and status_code == 401:
+            # Tourvisor включает ~30-60с окно cooldown на modsearch.php — ставим общую паузу только на новые поиски
+            with self.search_lock:
+                self.search_delay = min(self.search_delay * 1.35, 6.0)
+                cooldown_until = time.time() + 45.0
+                if cooldown_until > self.next_search_ts:
+                    self.next_search_ts = cooldown_until
+            log(f"!! HTTP 401 (modsearch): общая пауза 45с на старт поисков, шаг={self.search_delay:.1f}с")
+            return
         with self.cond:
-            self.limit = max(1, self.limit - 1 if self.limit <= 3 else self.limit // 2)
+            self.limit = max(2, self.limit // 2)
             self.cond.notify_all()
         with self.lock:
-            self.delay = min(self.delay * 1.6, 10.0)
-            self.search_delay = min(self.search_delay * 1.6, 12.0)
-            self.blocks += 1
-        log(f"!! HTTP {status_code}: замедляемся (потоков={self.limit}, пауза={self.delay:.1f}с, поиск={self.search_delay:.1f}с)")
+            self.delay = min(self.delay * 1.5, 3.0)
+        log(f"!! HTTP {status_code}: замедляемся (потоков={self.limit}, пауза={self.delay:.1f}с)")
 
-    def get_json(self, url, params=None, tries=6, timeout=30, is_search=False):
+    def get_json(self, url, params=None, tries=5, timeout=30, is_search=False):
         last_err = None
         for attempt in range(tries):
             code = 0
             resp = None
+            if is_search:
+                with self.search_lock:
+                    now = time.time()
+                    slot = max(now, self.next_search_ts)
+                    self.next_search_ts = slot + self.search_delay
+                wait_s = slot - now
+                if wait_s > 0:
+                    time.sleep(wait_s)
+
             with self.cond:
                 while self.active >= self.limit:
                     self.cond.wait()
                 self.active += 1
             try:
-                if is_search:
-                    with self.search_lock:
-                        now = time.time()
-                        slot = max(now, self.next_search_ts)
-                        self.next_search_ts = slot + self.search_delay
-                    wait_s = slot - now
-                    if wait_s > 0:
-                        time.sleep(wait_s)
                 with self.lock:
                     now = time.time()
                     slot = max(now, self.next_ts)
@@ -111,15 +123,15 @@ class Net:
                     last_err = exc
             elif code in (401, 429, 403):
                 self._reset_session()
-                self._throttle(code)
+                self._throttle(code, is_search=is_search)
                 last_err = RuntimeError(f"HTTP {code}")
-                backoff = min(75.0, 5.0 * (attempt + 1) + random.uniform(1.0, 3.0))
-                time.sleep(backoff)
+                if not (is_search and code == 401):
+                    time.sleep(min(30.0, 2 ** attempt + random.uniform(0.5, 1.5)))
                 continue
             elif code:
                 last_err = RuntimeError(f"HTTP {code}")
 
-            backoff = min(60.0, (2 ** attempt) + random.uniform(0.3, 1.2))
+            backoff = min(25.0, (2 ** attempt) + random.uniform(0.3, 1.0))
             time.sleep(backoff)
         raise RuntimeError(f"GET не удался ({url}): {last_err}")
 
@@ -192,7 +204,7 @@ def run_search(net, dep_id, cnt_id, adults, ages, meal_code, d1, d2, n1, n2,
     if region_ids:
         params["regions"] = ",".join(str(r) for r in region_ids)
 
-    start_resp = net.get_json(C.TV_SEARCH_URL, params=params, tries=7, is_search=True)
+    start_resp = net.get_json(C.TV_SEARCH_URL, params=params, tries=4, is_search=True)
     res = start_resp.get("result") or {}
     rid = res.get("requestid")
     if not rid:
