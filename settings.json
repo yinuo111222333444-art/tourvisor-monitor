@@ -1,25 +1,54 @@
 {
   "countries": ["Египет", "Таиланд", "Вьетнам"],
-  "meal": {
-    "Египет": ["AI", "UAI"],
-    "Таиланд": ["BB", "AI", "UAI"],
-    "Вьетнам": ["BB", "AI", "UAI"]
-  },
-  "departure_cities": ["Екатеринбург", "Уфа", "Челябинск", "Казань", "Костанай", "Актобе", "Астана", "Алматы"],
+  "departure_cities": [
+    "Екатеринбург",
+    "Уфа",
+    "Челябинск",
+    "Казань",
+    "Костанай",
+    "Актобе",
+    "Астана",
+    "Алматы"
+  ],
   "date_from": "23.04.2027",
   "date_to": "27.04.2027",
   "nights_from": 10,
   "nights_to": 14,
-  "room_mode": "both",
-  "family_1room": "2:15,13,7",
-  "family_room1": "1:15",
-  "family_room2": "1:13,7",
+  "family_1room": "2:7,13,15",
+  "family_room1": "1:7,13",
+  "family_room2": "1:15",
+  "country_filters": {
+    "Египет": {
+      "room_mode": "1_room",
+      "meal": ["AI", "UAI"],
+      "min_stars": 4,
+      "min_rating": 4.0,
+      "regions": []
+    },
+    "Таиланд": {
+      "room_mode": "both",
+      "meal": ["BB", "HB", "FB", "AI", "UAI"],
+      "min_stars": 0,
+      "min_rating": 0,
+      "regions": ["Пхукет", "Самуи"]
+    },
+    "Вьетнам": {
+      "room_mode": "both",
+      "meal": ["BB", "HB", "FB", "AI", "UAI"],
+      "min_stars": 0,
+      "min_rating": 0,
+      "regions": []
+    }
+  },
   "max_beach_m": 1000,
+  "exclude_shuttle_beaches": false,
   "max_stops": 2,
   "max_layover_hours": 8,
   "soft_flight_filter": true,
   "top_n": 3,
-  "max_workers": 7,
-  "request_delay_sec": 0.6,
-  "flight_checks_per_combo": 15
+  "finalists_per_country": 8,
+  "flight_poll_timeout_sec": 65,
+  "flight_poll_interval_sec": 4,
+  "max_workers": 6,
+  "request_delay_sec": 0.6
 }
