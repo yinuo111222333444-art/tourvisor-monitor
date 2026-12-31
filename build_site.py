@@ -213,6 +213,8 @@ def build_html(runs, current_settings):
         "edit_url": settings_edit_url(),
         "countries": countries,
         "all_cities": list(C.CITIES.keys()),
+        "max_cities": C.MAX_DEPARTURE_CITIES,
+        "city_aliases": C.CITY_ALIASES,
         "regions_by_country": {k: list(v.keys()) for k, v in C.REGIONS_BY_COUNTRY.items()},
         "all_meals": ["BB", "HB", "FB", "AI", "UAI"],
         "correlations": corrs,
@@ -1089,9 +1091,18 @@ html, body {{
       </div>
 
       <div class="set-card">
-        <div class="set-title">Города вылета и состав семьи</div>
+        <div class="field-row">
+          <div class="set-title">Города вылета</div>
+          <span class="hint" id="citiesCount" style="font-weight:700;color:#bae6fd;">0 / 20</span>
+        </div>
         <div class="chips" id="setCitiesChips"></div>
-        <div class="grid-3">
+        <div style="display:flex;gap:5px;">
+          <input class="inp" id="addCityInput" type="search" placeholder="Добавить город (Москва, Тюмень, Самара, Пермь…)">
+          <button class="pill-btn active" id="addCityBtn" type="button">+ Добавить</button>
+        </div>
+        <div class="chips" id="citySuggestChips"></div>
+        <div class="hint" id="citiesHint">Нажмите на активный город, чтобы убрать, или выберите новый из 107 городов Tourvisor (до 20 шт.).</div>
+        <div class="grid-3" style="margin-top:4px;">
           <div class="field">
             <label for="setFam1">1 номер</label>
             <input class="inp" id="setFam1" type="text">
@@ -1149,7 +1160,11 @@ const COLORS = {{ "Египет": "#f59e0b", "Таиланд": "#10b981", "Вь�
 const SHORT_CN = {{ "Египет": "ЕГ", "Таиланд": "ТЙ", "Вьетнам": "ВТ" }};
 const SHORT_CITY = {{
   "Екатеринбург": "Екб", "Челябинск": "Чел", "Уфа": "Уфа", "Казань": "Каз",
-  "Астана": "Аст", "Алматы": "Алм", "Костанай": "Кост", "Актобе": "Акт"
+  "Новосибирск": "Нск", "Омск": "Омск", "Москва": "Мск", "С.Петербург": "СПб",
+  "Самара": "Сам", "Тюмень": "Тюм", "Пермь": "Пермь", "Красноярск": "Крск",
+  "Сургут": "Сург", "Иркутск": "Ирк", "Барнаул": "Барн", "Оренбург": "Орен",
+  "Астана": "Аст", "Алматы": "Алм", "Костанай": "Кост", "Актобе": "Акт",
+  "Шымкент": "Шым", "Караганды": "Кар", "Бишкек": "Биш", "Минск": "Минск", "Сочи": "Сочи"
 }};
 const TOKEN_KEY = "tv_v_github_token";
 
@@ -1716,23 +1731,8 @@ function renderSettingsView() {{
   document.getElementById("setMaxLayover").value = draftSettings.max_layover_hours != null ? draftSettings.max_layover_hours : 8;
   document.getElementById("setStrictAirport").checked = draftSettings.strict_resort_airport !== false;
 
-  // Города
-  const cWrap = document.getElementById("setCitiesChips");
-  cWrap.innerHTML = "";
-  const chosenCities = new Set(draftSettings.departure_cities || []);
-  APP.all_cities.forEach((ct) => {{
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chip" + (chosenCities.has(ct) ? " on" : "");
-    b.textContent = ct;
-    b.onclick = () => {{
-      if (chosenCities.has(ct)) {{ if (chosenCities.size > 1) chosenCities.delete(ct); }}
-      else chosenCities.add(ct);
-      draftSettings.departure_cities = APP.all_cities.filter((x) => chosenCities.has(x));
-      renderSettingsView();
-    }};
-    cWrap.appendChild(b);
-  }});
+  // Города вылета (до 20 шт.)
+  renderCitiesSection();
 
   // Состав
   document.getElementById("setFam1").value = draftSettings.family_1room || "2:7,13,15";
@@ -1743,6 +1743,119 @@ function renderSettingsView() {{
   const savedTok = localStorage.getItem(TOKEN_KEY) || "";
   document.getElementById("ghTokenInput").value = savedTok;
 }}
+
+const POPULAR_EXTRA_CITIES = [
+  "Москва", "С.Петербург", "Тюмень", "Самара", "Пермь", "Красноярск",
+  "Сургут", "Оренбург", "Иркутск", "Барнаул", "Томск", "Кемерово",
+  "Сочи", "Мин.Воды", "Шымкент", "Караганды", "Бишкек", "Минск"
+];
+
+function resolveCityInput(raw) {{
+  const q = String(raw || "").trim();
+  if (!q) return null;
+  const low = q.toLowerCase();
+  if (APP.city_aliases && APP.city_aliases[low]) return APP.city_aliases[low];
+  const exact = APP.all_cities.find((c) => c.toLowerCase() === low);
+  if (exact) return exact;
+  const pref = APP.all_cities.find((c) => c.toLowerCase().startsWith(low));
+  if (pref) return pref;
+  const sub = APP.all_cities.find((c) => c.toLowerCase().includes(low));
+  return sub || null;
+}}
+
+function addCityToDraft(raw) {{
+  const maxC = APP.max_cities || 20;
+  draftSettings.departure_cities = draftSettings.departure_cities || [];
+  if (draftSettings.departure_cities.length >= maxC) {{
+    showToast(`Максимум ${{maxC}} городов вылета — сначала уберите один из списка`);
+    return;
+  }}
+  const canon = resolveCityInput(raw);
+  if (!canon) {{
+    showToast(`Город «${{raw}}» не найден в справочнике Tourvisor`);
+    return;
+  }}
+  if (draftSettings.departure_cities.includes(canon)) {{
+    showToast(`Город «${{canon}}» уже в списке`);
+    return;
+  }}
+  draftSettings.departure_cities.push(canon);
+  document.getElementById("addCityInput").value = "";
+  renderCitiesSection();
+}}
+
+function renderCitiesSection() {{
+  const maxC = APP.max_cities || 20;
+  const list = draftSettings.departure_cities || [];
+  const chosenSet = new Set(list);
+  document.getElementById("citiesCount").textContent = `${{list.length}} / ${{maxC}}`;
+
+  const cWrap = document.getElementById("setCitiesChips");
+  cWrap.innerHTML = "";
+  list.forEach((ct) => {{
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip on";
+    b.textContent = `${{ct}} ×`;
+    b.onclick = () => {{
+      if (list.length <= 1) {{
+        showToast("Должен остаться хотя бы 1 город вылета");
+        return;
+      }}
+      draftSettings.departure_cities = list.filter((x) => x !== ct);
+      renderCitiesSection();
+    }};
+    cWrap.appendChild(b);
+  }});
+
+  const inp = document.getElementById("addCityInput");
+  const addBtn = document.getElementById("addCityBtn");
+  const full = list.length >= maxC;
+  inp.disabled = full;
+  addBtn.disabled = full;
+  document.getElementById("citiesHint").textContent = full
+    ? `Достигнут лимит (${{maxC}} городов). Нажмите на любой город выше, чтобы убрать его.`
+    : `Нажмите на активный город, чтобы убрать, или добавьте любой из ${{APP.all_cities.length}} городов Tourvisor (до ${{maxC}} шт.).`;
+
+  const q = (inp.value || "").trim().toLowerCase();
+  const sWrap = document.getElementById("citySuggestChips");
+  sWrap.innerHTML = "";
+  if (full) return;
+
+  let suggestions = [];
+  if (q) {{
+    const aliasHit = APP.city_aliases && APP.city_aliases[q];
+    if (aliasHit && !chosenSet.has(aliasHit)) suggestions.push(aliasHit);
+    APP.all_cities.forEach((c) => {{
+      if (!chosenSet.has(c) && !suggestions.includes(c) && c.toLowerCase().includes(q)) {{
+        suggestions.push(c);
+      }}
+    }});
+    suggestions = suggestions.slice(0, 12);
+  }} else {{
+    suggestions = POPULAR_EXTRA_CITIES.filter((c) => !chosenSet.has(c) && APP.all_cities.includes(c)).slice(0, 8);
+  }}
+
+  suggestions.forEach((ct) => {{
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.textContent = `+ ${{ct}}`;
+    b.onclick = () => addCityToDraft(ct);
+    sWrap.appendChild(b);
+  }});
+}}
+
+document.getElementById("addCityInput").addEventListener("input", renderCitiesSection);
+document.getElementById("addCityInput").addEventListener("keydown", (e) => {{
+  if (e.key === "Enter") {{
+    e.preventDefault();
+    addCityToDraft(e.target.value);
+  }}
+}});
+document.getElementById("addCityBtn").addEventListener("click", () => {{
+  addCityToDraft(document.getElementById("addCityInput").value);
+}});
 
 function syncInputsToDraft() {{
   draftSettings.max_beach_m = Math.max(0, parseInt(document.getElementById("setMaxBeach").value, 10) || 1000);

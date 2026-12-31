@@ -34,7 +34,7 @@ class Net:
     чтобы временный 401 cooldown на modsearch.php не тормозил уже запущенные поиски.
     HTTPS_PROXY / HTTP_PROXY подхватываются библиотекой requests автоматически."""
 
-    def __init__(self, workers=6, delay=0.6, search_delay=2.8):
+    def __init__(self, workers=6, delay=0.6, search_delay=2.2):
         self.limit = max(1, int(workers))
         self.delay = max(0.1, float(delay))
         self.search_delay = max(self.delay, float(search_delay))
@@ -66,13 +66,13 @@ class Net:
         with self.lock:
             self.blocks += 1
         if is_search and status_code == 401:
-            # Tourvisor включает ~30-60с окно cooldown на modsearch.php — ставим общую паузу только на новые поиски
+            # Tourvisor включает ~30-45с окно cooldown на modsearch.php — ставим общую паузу только на новые поиски
             with self.search_lock:
-                self.search_delay = min(self.search_delay * 1.35, 6.0)
-                cooldown_until = time.time() + 45.0
+                self.search_delay = min(self.search_delay * 1.3, 5.5)
+                cooldown_until = time.time() + 35.0
                 if cooldown_until > self.next_search_ts:
                     self.next_search_ts = cooldown_until
-            log(f"!! HTTP 401 (modsearch): общая пауза 45с на старт поисков, шаг={self.search_delay:.1f}с")
+            log(f"!! HTTP 401 (modsearch): общая пауза 35с на старт поисков, шаг={self.search_delay:.1f}с")
             return
         with self.cond:
             self.limit = max(2, self.limit // 2)
@@ -137,16 +137,18 @@ class Net:
 
 
 def fetch_cbr_rates(net):
-    """Загружает актуальные курсы ЦБ РФ (USD/RUB, EUR/RUB, KZT/RUB)."""
+    """Загружает актуальные курсы ЦБ РФ (USD, EUR, KZT и остальные валюты)."""
     try:
         data = net.get_json(C.CBR_URL, tries=4, timeout=20)
         val = data["Valute"]
-        return {
-            "RUB": 1.0,
-            "USD": round(float(val["USD"]["Value"]), 4),
-            "EUR": round(float(val["EUR"]["Value"]), 4),
-            "KZT": round(float(val["KZT"]["Value"]) / float(val["KZT"]["Nominal"]), 6),
-        }
+        out = {"RUB": 1.0}
+        for code, info in val.items():
+            try:
+                rate = float(info["Value"]) / float(info["Nominal"])
+                out[code.upper()] = round(rate, 4 if rate >= 1 else 6)
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
+        return out
     except Exception as exc:
         log("Предупреждение: курсы ЦБ недоступны:", exc)
         return {"RUB": 1.0}
@@ -212,8 +214,8 @@ def run_search(net, dep_id, cnt_id, adults, ages, meal_code, d1, d2, n1, n2,
     currency = (res.get("currency") or "RUB").upper()
 
     data = {}
-    for _ in range(35):
-        time.sleep(3)
+    for _ in range(36):
+        time.sleep(2.5)
         poll = net.get_json(
             C.TV_RESULT_URL,
             params={
@@ -762,7 +764,7 @@ def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key=""
     return None, None
 
 
-def build_country_candidates(country_name, country_id, cities, cache, cfg, rates):
+def build_country_candidates(country_name, country_id, cities, city_id_map, cache, cfg, rates):
     """Собирает, фильтрует и объединяет кандидатов (1 номер / 2 номера) по всем городам страны."""
     cf = cfg["country_filters"].get(country_name, {})
     room_mode = cf.get("room_mode", "both")
@@ -807,7 +809,7 @@ def build_country_candidates(country_name, country_id, cities, cache, cfg, rates
 
     candidates = []
     for city in cities:
-        dep_id = C.CITIES[city]
+        dep_id = city_id_map[city]
         if room_mode in ("both", "1_room"):
             k1 = (dep_id, country_id, c1[0], tuple(c1[1]), meal_srv, min_stars, tuple(sorted(region_ids)))
             for x in cache.get(k1, []):
@@ -1206,6 +1208,39 @@ def save_history_csv(path, run_record):
     log(f"Записано строк: {len(rows)} -> {path} (режим: {'append' if same_schema else 'fresh'})")
 
 
+def resolve_departure_cities(net, raw_cities):
+    """Разрешает до MAX_DEPARTURE_CITIES (20) городов вылета через config.CITIES
+    и при необходимости подгружает живой справочник Tourvisor listdev.php?type=departure."""
+    live_map = None
+    resolved_names = []
+    city_id_map = {}
+    for raw in raw_cities:
+        if len(resolved_names) >= C.MAX_DEPARTURE_CITIES:
+            log(f"Предупреждение: достигнут лимит {C.MAX_DEPARTURE_CITIES} городов вылета, лишние пропущены.")
+            break
+        try:
+            canon, cid = C.resolve_city_id(raw, live_map)
+        except ValueError:
+            if live_map is None:
+                live_map = {}
+                try:
+                    resp = net.get_json(C.TV_LIST_URL, params={"type": "departure", "format": "json"}, tries=3, timeout=20)
+                    for item in ((resp.get("lists") or {}).get("departures") or {}).get("departure") or []:
+                        if item.get("name") and item.get("id") and int(item["id"]) != 99:
+                            live_map[str(item["name"]).strip()] = int(item["id"])
+                except Exception as exc:
+                    log("Не удалось подгрузить живой список городов Tourvisor:", exc)
+            try:
+                canon, cid = C.resolve_city_id(raw, live_map)
+            except ValueError as exc:
+                log(f"Предупреждение: {exc} — город пропущен")
+                continue
+        if canon not in city_id_map:
+            city_id_map[canon] = cid
+            resolved_names.append(canon)
+    return resolved_names, city_id_map
+
+
 def main():
     ap = argparse.ArgumentParser(description="Мониторинг цен на туры Tourvisor")
     ap.add_argument("--dry-run", action="store_true", help="Не писать history.json/csv и не пересобирать сайт")
@@ -1216,11 +1251,16 @@ def main():
 
     cfg = C.load_settings()
     countries = [x.strip() for x in args.countries.split(",") if x.strip()] if args.countries else cfg["countries"]
-    cities = [x.strip() for x in args.cities.split(",") if x.strip()] if args.cities else cfg["departure_cities"]
+    raw_cities = [x.strip() for x in args.cities.split(",") if x.strip()] if args.cities else cfg["departure_cities"]
 
     net = Net(workers=cfg.get("max_workers", 6), delay=cfg.get("request_delay_sec", 0.6))
     rates = fetch_cbr_rates(net)
-    log("Курсы ЦБ РФ:", rates)
+    log("Курсы ЦБ РФ:", {k: rates[k] for k in ("RUB", "USD", "EUR", "KZT") if k in rates})
+
+    cities, city_id_map = resolve_departure_cities(net, raw_cities)
+    if not cities:
+        raise RuntimeError("Не задано ни одного корректного города вылета")
+    log(f"Активные города вылета ({len(cities)}/{C.MAX_DEPARTURE_CITIES}): {', '.join(cities)}")
 
     ts_msk = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d %H:%M:%S")
     d1 = C.parse_date(cfg["date_from"]).strftime("%d.%m.%Y")
@@ -1249,7 +1289,7 @@ def main():
             comps.extend([r1, r2])
 
         for city in cities:
-            dep_id = C.CITIES[city]
+            dep_id = city_id_map[city]
             for ad, ages in comps:
                 jobs.add((dep_id, cnt_id, ad, tuple(ages), meal_srv, min_stars, reg_ids))
 
@@ -1282,7 +1322,7 @@ def main():
 
     def process_country(cn):
         cnt_id = C.COUNTRIES[cn]
-        unique_cands = build_country_candidates(cn, cnt_id, cities, cache, cfg, rates)
+        unique_cands = build_country_candidates(cn, cnt_id, cities, city_id_map, cache, cfg, rates)
         log(f"[{cn}] Найдено вариантов после первичных фильтров: {len(unique_cands)}")
         return cn, enrich_country_finalists(net, cn, unique_cands, cfg, rates, hotel_cache, hotel_cache_lock)
 

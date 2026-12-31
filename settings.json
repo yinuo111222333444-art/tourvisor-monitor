@@ -5,6 +5,8 @@
     "Уфа",
     "Челябинск",
     "Казань",
+    "Новосибирск",
+    "Омск",
     "Костанай",
     "Актобе",
     "Астана",
@@ -53,6 +55,6 @@
   "finalists_per_country": 25,
   "flight_poll_timeout_sec": 65,
   "flight_poll_interval_sec": 4,
-  "max_workers": 5,
+  "max_workers": 6,
   "request_delay_sec": 0.6
 }
