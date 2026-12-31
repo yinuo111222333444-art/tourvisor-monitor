@@ -114,10 +114,11 @@ DEFAULT_SETTINGS = {
     "family_room2": "1:15",
     "country_filters": {
         "Египет": {
-            "room_mode": "1_room",
+            "room_mode": "both",
             "meal": ["AI", "UAI"],
             "min_stars": 4,
             "min_rating": 4.0,
+            "allow_unrated": True,
             "regions": [],
         },
         "Таиланд": {
@@ -125,6 +126,7 @@ DEFAULT_SETTINGS = {
             "meal": ["BB", "HB", "FB", "AI", "UAI"],
             "min_stars": 0,
             "min_rating": 0,
+            "allow_unrated": True,
             "regions": ["Пхукет", "Самуи"],
         },
         "Вьетнам": {
@@ -132,6 +134,7 @@ DEFAULT_SETTINGS = {
             "meal": ["BB", "HB", "FB", "AI", "UAI"],
             "min_stars": 0,
             "min_rating": 0,
+            "allow_unrated": True,
             "regions": [],
         },
     },
@@ -141,10 +144,10 @@ DEFAULT_SETTINGS = {
     "max_layover_hours": 8.0,
     "soft_flight_filter": True,
     "top_n": 3,
-    "finalists_per_country": 8,
+    "finalists_per_country": 20,
     "flight_poll_timeout_sec": 65,
     "flight_poll_interval_sec": 4,
-    "max_workers": 6,
+    "max_workers": 5,
     "request_delay_sec": 0.6,
 }
 

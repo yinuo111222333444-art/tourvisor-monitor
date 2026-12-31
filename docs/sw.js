@@ -1,6 +1,6 @@
-const CACHE_NAME = 'tourvisor-monitor-v2';
+const CACHE_NAME = 'tourvisor-v-app-v3';
 
-self.addEventListener('install', (event) => {
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
@@ -12,7 +12,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network-First: всегда грузим свежие цены, кэш используем только офлайн
+// Network-First: при каждом открытии загружаются свежие цены и настройки
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(

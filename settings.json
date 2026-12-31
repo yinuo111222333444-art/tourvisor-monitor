@@ -19,10 +19,11 @@
   "family_room2": "1:15",
   "country_filters": {
     "Египет": {
-      "room_mode": "1_room",
+      "room_mode": "both",
       "meal": ["AI", "UAI"],
       "min_stars": 4,
       "min_rating": 4.0,
+      "allow_unrated": true,
       "regions": []
     },
     "Таиланд": {
@@ -30,6 +31,7 @@
       "meal": ["BB", "HB", "FB", "AI", "UAI"],
       "min_stars": 0,
       "min_rating": 0,
+      "allow_unrated": true,
       "regions": ["Пхукет", "Самуи"]
     },
     "Вьетнам": {
@@ -37,6 +39,7 @@
       "meal": ["BB", "HB", "FB", "AI", "UAI"],
       "min_stars": 0,
       "min_rating": 0,
+      "allow_unrated": true,
       "regions": []
     }
   },
