@@ -619,6 +619,9 @@ def _parse_flight_set(fset):
         actual_price = float(pr_obj)
         actual_currency = "RUB"
 
+    arr_port = (parsed_dirs["forward"][-1]["arr_port"] if parsed_dirs["forward"] else "").upper()
+    rev_dep_port = (parsed_dirs["reverse"][0]["dep_port"] if parsed_dirs["reverse"] else "").upper()
+
     return {
         "stops": max_stops,
         "max_layover_hours": max_lay,
@@ -629,6 +632,8 @@ def _parse_flight_set(fset):
         "flight_summary": f"Туда: {fwd_sum}" + (f" | Обратно: {rev_sum}" if rev_sum else ""),
         "flight_badge": short_badge,
         "segments": parsed_dirs,
+        "arr_port": arr_port,
+        "rev_dep_port": rev_dep_port,
         "actual_price": actual_price,
         "actual_currency": actual_currency,
         "flightkey": fset.get("flightkey") or "",
@@ -636,9 +641,12 @@ def _parse_flight_set(fset):
     }
 
 
-def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="", fallback_cleanprice=None):
-    """Выбирает оптимальный комплект рейсов из defaultSet и extraSet с учётом лимитов
-    пересадок/стыковки и актуальной цены после загрузки рейсов."""
+def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
+                        fallback_cleanprice=None, allowed_airports=None):
+    """Выбирает оптимальный комплект рейсов из defaultSet и extraSet с учётом:
+    1) профильного аэропорта курорта (например, HKT для Пхукета, без BKK/USM),
+    2) лимитов пересадок и стыковки,
+    3) актуальной цены после загрузки рейсов."""
     if not isinstance(fl_container, dict):
         return None, None
     raw_sets = []
@@ -661,7 +669,23 @@ def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="", 
     if not parsed_all:
         return None, None
 
-    valid = [p for p in parsed_all if p["stops"] <= max_stops and p["max_layover_hours"] <= max_layover]
+    def airport_ok(p):
+        if not allowed_airports:
+            return True
+        ap = p.get("arr_port") or ""
+        rp = p.get("rev_dep_port") or ""
+        if ap and ap not in allowed_airports:
+            return False
+        if rp and rp not in allowed_airports:
+            return False
+        return bool(ap or rp)
+
+    airport_matched = [p for p in parsed_all if airport_ok(p)]
+    if not airport_matched:
+        ports_found = sorted({p["arr_port"] for p in parsed_all if p.get("arr_port")})
+        return None, {**parsed_all[0], "reject_reason": "airport", "ports_found": ports_found}
+
+    valid = [p for p in airport_matched if p["stops"] <= max_stops and p["max_layover_hours"] <= max_layover]
     if valid:
         # Если задан preferred_key (для 2-го номера в связке), предпочитаем тот же рейс
         if preferred_key:
@@ -677,15 +701,16 @@ def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="", 
         ))
         return valid[0], None
 
-    # Ни один комплект не прошёл лимит пересадок/стыковки
-    best_bad = min(parsed_all, key=lambda p: (p["stops"], p["max_layover_hours"]))
-    return None, best_bad
+    # Ни один комплект с правильным аэропортом не прошёл лимит пересадок/стыковки
+    best_bad = min(airport_matched, key=lambda p: (p["stops"], p["max_layover_hours"]))
+    return None, {**best_bad, "reject_reason": "layover"}
 
 
 def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key="",
-                              initial_result=None, timeout_sec=65, interval_sec=4):
+                              initial_result=None, timeout_sec=65, interval_sec=4,
+                              allowed_airports=None):
     """Полноценный polling modact.php?detailed=1 для одного tourid: дожидается загрузки
-    реальных рейсов (не dummy) и возвращает актуализированную цену + выбранный рейс."""
+    реальных рейсов (не dummy), проверяет профильный аэропорт и возвращает актуализированную цену."""
     def extract_clean(res_obj):
         cp = (res_obj or {}).get("cleanprice")
         if isinstance(cp, dict) and cp.get("value"):
@@ -695,10 +720,12 @@ def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key=""
                 return None
         return None
 
-    # Проверяем, пришли ли уже реальные (не dummy) рейсы с актуализированной ценой
     if initial_result and initial_result.get("actsuccess"):
         fl_c = initial_result.get("flights") or {}
-        best, bad = _select_best_flight(fl_c, max_stops, max_layover, preferred_key, extract_clean(initial_result))
+        best, bad = _select_best_flight(
+            fl_c, max_stops, max_layover, preferred_key,
+            extract_clean(initial_result), allowed_airports=allowed_airports,
+        )
         if best is not None or bad is not None:
             return best, bad
 
@@ -717,7 +744,10 @@ def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key=""
             data = resp.get("data") or {}
             res = data.get("result") or {}
             fl_c = res.get("flights") or (data.get("tour") or {}).get("flights") or {}
-            best, bad = _select_best_flight(fl_c, max_stops, max_layover, preferred_key, extract_clean(res))
+            best, bad = _select_best_flight(
+                fl_c, max_stops, max_layover, preferred_key,
+                extract_clean(res), allowed_airports=allowed_airports,
+            )
             if best is not None or bad is not None:
                 return best, bad
             err = data.get("error") or resp.get("error")
@@ -875,6 +905,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
     max_fin = max(pool_target, int(cfg.get("finalists_per_country", 20)))
     max_beach_m = int(cfg.get("max_beach_m", 1000) or 0)
     exclude_shuttle = bool(cfg.get("exclude_shuttle_beaches", False))
+    strict_airport = bool(cfg.get("strict_resort_airport", True))
     max_stops = int(cfg.get("max_stops", 2))
     max_layover = float(cfg.get("max_layover_hours", 8.0))
     soft_flight = bool(cfg.get("soft_flight_filter", True))
@@ -945,14 +976,21 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             log(f"  ✖ Исключён (шаттл/автобус): {beach_info['beach_badge']} — {beach_info['beach_quote'][:80]}")
             continue
 
-        # 2. Дозагрузка рейсов и АКТУАЛИЗАЦИЯ ЦЕНЫ после загрузки рейсов
+        # 2. Дозагрузка рейсов, проверка профильного аэропорта курорта и АКТУАЛИЗАЦИЯ ЦЕНЫ
+        allowed_airports = C.ALLOWED_AIRPORTS_BY_REGION.get(c["region_id"]) if strict_airport else None
         fl1, bad1 = fetch_single_tour_flights(
             net, c["tids"][0], max_stops, max_layover,
             initial_result=init_res, timeout_sec=poll_timeout, interval_sec=poll_interval,
+            allowed_airports=allowed_airports,
         )
         if bad1 is not None and fl1 is None:
             rejected_profiles.add(f_profile)
-            log(f"  ✖ Отфильтрован по перелёту: пересадок={bad1['stops']}, стыковка={bad1['max_layover_hours']}ч (профиль рейса закэширован)")
+            if bad1.get("reject_reason") == "airport":
+                got_ports = ",".join(bad1.get("ports_found") or [bad1.get("arr_port") or "?"])
+                need_ports = "/".join(sorted(allowed_airports or []))
+                log(f"  ✖ Исключён (чужой аэропорт прилёта {got_ports} для курорта {c['region']}, нужен {need_ports}; профиль закэширован)")
+            else:
+                log(f"  ✖ Отфильтрован по перелёту: пересадок={bad1['stops']}, стыковка={bad1['max_layover_hours']}ч (профиль рейса закэширован)")
             continue
 
         actual_parts_rub = list(c["parts_rub"])
@@ -976,12 +1014,18 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
                 preferred_key=pref_key,
                 timeout_sec=max(25, poll_timeout // 2),
                 interval_sec=poll_interval,
+                allowed_airports=allowed_airports,
             )
             if fl is None and fl2 is not None:
                 fl = fl2
             if fl is None and bad2 is not None:
                 rejected_profiles.add(f_profile)
-                log(f"  ✖ Отфильтрован по перелёту (№2): пересадок={bad2['stops']}, стыковка={bad2['max_layover_hours']}ч")
+                if bad2.get("reject_reason") == "airport":
+                    got_ports = ",".join(bad2.get("ports_found") or [bad2.get("arr_port") or "?"])
+                    need_ports = "/".join(sorted(allowed_airports or []))
+                    log(f"  ✖ Исключён (чужой аэропорт прилёта №2: {got_ports} для {c['region']}, нужен {need_ports})")
+                else:
+                    log(f"  ✖ Отфильтрован по перелёту (№2): пересадок={bad2['stops']}, стыковка={bad2['max_layover_hours']}ч")
                 continue
             if fl2 is not None and fl2.get("actual_price"):
                 p2_cur = fl2.get("actual_currency") or actual_cur

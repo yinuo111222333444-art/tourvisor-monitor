@@ -65,6 +65,41 @@ REGIONS_BY_COUNTRY = {
     },
 }
 
+# Профильные IATA-аэропорты прилёта по ID курорта Tourvisor
+# Защищает от туров вида «отель на Пхукете, а прилёт в Бангкок (BKK) или Самуи (USM)»
+ALLOWED_AIRPORTS_BY_REGION = {
+    # Египет
+    5: {"HRG"},                 # Хургада
+    6: {"SSH"},                 # Шарм-эль-Шейх
+    10: {"SSH"},                # Дахаб
+    11: {"RMF", "HRG"},         # Марса Алам
+    12: {"SSH"},                # Нувейба
+    13: {"HRG"},                # Сафага
+    14: {"SSH", "TCP"},         # Таба
+    15: {"HRG"},                # Эль Гуна
+    # Таиланд
+    7: {"BKK", "DMK", "UTP"},   # Паттайя
+    8: {"HKT"},                 # Пхукет — строго HKT
+    9: {"USM"},                 # Самуи — строго USM
+    60: {"KBV", "HKT"},         # Краби
+    61: {"BKK", "DMK", "UTP", "TDX"},  # Ко Чанг
+    62: {"BKK", "DMK"},         # Бангкок
+    63: {"BKK", "DMK"},         # Хуа Хин
+    89: {"BKK", "DMK", "UTP"},  # Районг
+    90: {"HKT", "KBV"},         # Као Лак
+    # Вьетнам
+    87: {"CXR"},                # Нячанг — строго Камрань (CXR)
+    700: {"CXR"},               # Камрань — строго CXR
+    244: {"CXR"},               # Пхан Ранг
+    103: {"DAD"},               # Дананг — строго DAD
+    105: {"DAD"},               # Хой Ан
+    104: {"PQC"},               # Фукуок — строго PQC
+    88: {"SGN", "CXR"},         # Фантьет
+    134: {"SGN"},               # Вунг Тау
+    245: {"SGN"},               # Хошимин
+    269: {"HAN"},               # Ханой
+}
+
 # Питание Tourvisor (listdev.php?type=meal): ourid -> код
 MEAL_CODES = {
     "RO": 2,
@@ -140,11 +175,12 @@ DEFAULT_SETTINGS = {
     },
     "max_beach_m": 1000,
     "exclude_shuttle_beaches": False,
+    "strict_resort_airport": True,
     "max_stops": 2,
     "max_layover_hours": 8.0,
     "soft_flight_filter": True,
     "top_n": 3,
-    "finalists_per_country": 20,
+    "finalists_per_country": 25,
     "flight_poll_timeout_sec": 65,
     "flight_poll_interval_sec": 4,
     "max_workers": 5,

@@ -1082,6 +1082,10 @@ html, body {{
             <input class="inp" id="setMaxLayover" type="number" min="1" max="24" step="0.5">
           </div>
         </div>
+        <label class="toggle">
+          <span>Только профильный аэропорт курорта (без прилёта в Бангкок / др. город)</span>
+          <input type="checkbox" id="setStrictAirport">
+        </label>
       </div>
 
       <div class="set-card">
@@ -1710,6 +1714,7 @@ function renderSettingsView() {{
   document.getElementById("setNightsTo").value = draftSettings.nights_to || 14;
   document.getElementById("setMaxStops").value = String(draftSettings.max_stops != null ? draftSettings.max_stops : 2);
   document.getElementById("setMaxLayover").value = draftSettings.max_layover_hours != null ? draftSettings.max_layover_hours : 8;
+  document.getElementById("setStrictAirport").checked = draftSettings.strict_resort_airport !== false;
 
   // Города
   const cWrap = document.getElementById("setCitiesChips");
@@ -1742,6 +1747,7 @@ function renderSettingsView() {{
 function syncInputsToDraft() {{
   draftSettings.max_beach_m = Math.max(0, parseInt(document.getElementById("setMaxBeach").value, 10) || 1000);
   draftSettings.exclude_shuttle_beaches = document.getElementById("setExcludeShuttle").checked;
+  draftSettings.strict_resort_airport = document.getElementById("setStrictAirport").checked;
   draftSettings.date_from = document.getElementById("setDateFrom").value.trim();
   draftSettings.date_to = document.getElementById("setDateTo").value.trim();
   draftSettings.nights_from = Math.max(1, parseInt(document.getElementById("setNightsFrom").value, 10) || 10);
