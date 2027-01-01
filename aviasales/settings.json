@@ -1,0 +1,63 @@
+{
+  "countries": [
+    "Вьетнам",
+    "Таиланд",
+    "Гоа"
+  ],
+  "departure_cities": [
+    "Екатеринбург",
+    "Уфа",
+    "Челябинск",
+    "Казань",
+    "Новосибирск",
+    "Омск",
+    "Костанай",
+    "Актобе",
+    "Астана",
+    "Алматы"
+  ],
+  "date_from": "23.04.2027",
+  "date_to": "27.04.2027",
+  "nights_from": 10,
+  "nights_to": 14,
+  "family_1room": "2:7,13,15",
+  "family_room1": "1:7,13",
+  "family_room2": "1:15",
+  "child_fare_ratio": 0.85,
+  "country_filters": {
+    "Вьетнам": {
+      "airports": ["PQC", "SGN", "CXR", "DAD"],
+      "room_mode": "both",
+      "meal": ["RO", "BB", "HB", "FB", "AI"],
+      "min_stars": 0,
+      "min_rating": 0,
+      "allow_unrated": true
+    },
+    "Таиланд": {
+      "airports": ["HKT", "USM"],
+      "room_mode": "both",
+      "meal": ["RO", "BB", "HB", "FB", "AI"],
+      "min_stars": 0,
+      "min_rating": 0,
+      "allow_unrated": true
+    },
+    "Гоа": {
+      "airports": ["GOI", "GOX"],
+      "room_mode": "both",
+      "meal": ["RO", "BB", "HB", "FB", "AI"],
+      "min_stars": 0,
+      "min_rating": 0,
+      "allow_unrated": true
+    }
+  },
+  "max_airport_road_km": 400,
+  "max_beach_m": 1000,
+  "exclude_shuttle_beaches": false,
+  "strict_arrival_airport": true,
+  "max_stops": 2,
+  "max_layover_hours": 8,
+  "check_baggage": true,
+  "top_n": 3,
+  "max_workers": 6,
+  "request_delay_sec": 0.35
+}
