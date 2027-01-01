@@ -9,10 +9,11 @@
 import json
 import math
 import os
+import re
 import struct
 import sys
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 COMBO_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -275,6 +276,315 @@ def normalize_aviasales_combo(item, country_name):
     }
 
 
+_COORD_RE = re.compile(r"query=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)")
+_UNDERPASS_RE = re.compile(r"подземн\w*\s+переход|тоннел|туннел|underpass|tunnel", re.I)
+_ACROSS_ROAD_RE = re.compile(r"через\s+дорог|через\s+дор\.|across\s+the\s+road|across\s+from\s+the\s+beach", re.I)
+_LINE2_TXT_RE = re.compile(r"2-?я\s*л|3-?я\s*л|вторая\s+лин|третья\s+лин", re.I)
+_RESORT_GREEN_RE = re.compile(
+    r"resort|villa|residenc|retreat|garden|park|laguna|lagoon|beach\s+club|aqua|palm|bay|cove|"
+    r"резорт|вилла|резиденц|парк|сад|зелен|аквапарк|бухт",
+    re.I,
+)
+_URBAN_TOWER_RE = re.compile(
+    r"city\s+hotel|downtown|guest\s*house|hostel|mansion|центр\s+нячанг|нячанг\s*-\s*центр|tower|центральн",
+    re.I,
+)
+_FAMILY_VILLA_RE = re.compile(
+    r"villa|residenc|2\s*bed|3\s*bed|two\s+bed|three\s+bed|family|suite|duplex|apartment|"
+    r"вилла|резиденц|семейн|апартамент|двухкомнат|трехкомнат",
+    re.I,
+)
+
+
+def extract_coords(raw_card, norm_card):
+    lat = raw_card.get("lat")
+    lng = raw_card.get("lng") if raw_card.get("lng") is not None else raw_card.get("lon")
+    try:
+        if lat not in (None, "") and lng not in (None, ""):
+            return float(lat), float(lng)
+    except (TypeError, ValueError):
+        pass
+    m = _COORD_RE.search(str(norm_card.get("maps_url") or ""))
+    if m:
+        try:
+            return float(m.group(1)), float(m.group(2))
+        except ValueError:
+            pass
+    return None, None
+
+
+def _dates_overlap(checkin_iso, nights, start_mmdd, end_mmdd):
+    """Проверяет, пересекается ли проживание [checkin, checkin+nights] с окном (M1,D1)..(M2,D2)."""
+    if not checkin_iso:
+        return False
+    try:
+        d0 = datetime.strptime(str(checkin_iso)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    d1 = d0 + timedelta(days=max(1, int(nights or 1)))
+    yr = d0.year
+    w0 = datetime(yr, start_mmdd[0], start_mmdd[1]).date()
+    w1 = datetime(yr, end_mmdd[0], end_mmdd[1]).date()
+    return d0 <= w1 and d1 >= w0
+
+
+def detect_microzone(country, resort, hotel_name, beach_quote, lat, lng):
+    """Определяет конкретную прибрежную микролокацию (бухту/пляж) по координатам и тексту."""
+    blob = f"{resort} {hotel_name} {beach_quote}".lower()
+    if country == "Вьетнам":
+        if "камран" in blob or "cam ranh" in blob or "бай дай" in blob or "bai dai" in blob or (lat and 11.96 <= lat <= 12.165 and lng and lng >= 109.15):
+            return {"id": "camranh_baidai", "name": "Камрань · Бай Дай", "pref": True, "sea_adj": 10, "teen_adj": 6, "crowd": "low"}
+        if "нон ныок" in blob or "non nuoc" in blob or (lat and 15.93 <= lat <= 16.048 and lng and 108.23 <= lng <= 108.30):
+            return {"id": "danang_south", "name": "Дананг · Юг (Нон Ныок)", "pref": True, "sea_adj": 10, "teen_adj": 8, "crowd": "low"}
+        if "дананг" in blob or "danang" in blob or "da nang" in blob or (lat and 16.048 < lat <= 16.14 and lng and 108.15 <= lng <= 108.32):
+            return {"id": "danang_mykhe", "name": "Дананг · Ми Кхе", "pref": True, "sea_adj": 6, "teen_adj": 8, "crowd": "medium"}
+        if "хойан" in blob or "хой ан" in blob or "hoi an" in blob:
+            return {"id": "hoian", "name": "Хойан · Ан Банг", "pref": True, "sea_adj": 6, "teen_adj": 7, "crowd": "low"}
+        if "фукуок" in blob or "phu quoc" in blob:
+            return {"id": "phuquoc", "name": "Фукуок", "pref": False, "sea_adj": 6, "teen_adj": 7, "crowd": "medium"}
+        if "муйне" in blob or "фантьет" in blob or "mui ne" in blob:
+            return {"id": "muine", "name": "Муйне / Фантьет", "pref": False, "sea_adj": -4, "teen_adj": 4, "crowd": "low"}
+        if "нячанг" in blob or "nha trang" in blob:
+            if (lat and lat >= 12.265) or "север" in blob or "north" in blob or "хон чонг" in blob:
+                return {"id": "nhatrang_north", "name": "Нячанг · Север", "pref": False, "sea_adj": -10, "teen_adj": 4, "crowd": "high"}
+            return {"id": "nhatrang_center", "name": "Нячанг · Центр", "pref": False, "sea_adj": -6, "teen_adj": 6, "crowd": "high"}
+    elif country == "Таиланд":
+        if "самуи" in blob or "samui" in blob or (lat and 9.40 <= lat <= 9.60 and lng and 99.90 <= lng <= 100.12):
+            if any(k in blob for k in ("чонг мон", "choeng mon", "бопхут", "bophut", "маенам", "maenam", "банг рак", "bang rak")) or (lat and lat >= 9.535):
+                return {"id": "samui_north", "name": "Самуи · Север (Чонг Мон / Бопхут)", "pref": True, "sea_adj": 12, "teen_adj": 5, "crowd": "low"}
+            return {"id": "samui_other", "name": "о. Самуи", "pref": True, "sea_adj": 8, "teen_adj": 5, "crowd": "low"}
+        if "краби" in blob or "krabi" in blob or "ao nang" in blob or "ао нанг" in blob:
+            return {"id": "krabi", "name": "Краби · Ао Нанг", "pref": False, "sea_adj": 0, "teen_adj": 5, "crowd": "medium"}
+        if "као лак" in blob or "khao lak" in blob:
+            return {"id": "khaolak", "name": "Као Лак", "pref": False, "sea_adj": -6, "teen_adj": 2, "crowd": "low"}
+        if "патонг" in blob or "patong" in blob:
+            return {"id": "phuket_patong", "name": "Пхукет · Патонг", "pref": False, "sea_adj": -12, "teen_adj": 4, "crowd": "high"}
+        if any(k in blob for k in ("май кхао", "mai khao", "лагуна", "laguna", "банг тао", "bang tao", "лаян", "layan", "най янг", "nai yang", "най тон", "nai thon")) or (lat and 7.985 <= lat <= 8.20 and lng and 98.25 <= lng <= 98.36):
+            return {"id": "phuket_north", "name": "Пхукет · Север (Лаян / Лагуна / Май Кхао)", "pref": True, "sea_adj": 4, "teen_adj": 7, "crowd": "low"}
+        if "пхукет" in blob or "phuket" in blob or any(k in blob for k in ("ката", "карон", "камала", "сурин", "kata", "karon", "kamala")):
+            return {"id": "phuket_west", "name": f"Пхукет · {resort.split(',')[-1].strip() if ',' in resort else 'Запад'}", "pref": False, "sea_adj": -4, "teen_adj": 7, "crowd": "medium"}
+    elif country == "Египет":
+        if any(k in blob for k in ("набк", "nabq")):
+            return {"id": "sharm_nabq", "name": "Шарм · Набк (ветреная зона)", "pref": False, "sea_adj": -8, "teen_adj": 7, "crowd": "medium"}
+        if any(k in blob for k in ("наама", "naama", "шаркс", "sharks", "хадаба", "hadaba", "рас ум", "ras um", "корал", "coral")):
+            return {"id": "sharm_calm", "name": "Шарм · Безветренная бухта", "pref": True, "sea_adj": 10, "teen_adj": 7, "crowd": "medium"}
+        if any(k in blob for k in ("макади", "makadi", "сахл", "sahl", "сома", "soma", "эль гуна", "el gouna")):
+            return {"id": "hurgada_bays", "name": "Хургада · Курортная бухта", "pref": True, "sea_adj": 10, "teen_adj": 7, "crowd": "low"}
+        return {"id": "egypt_resort", "name": resort or "Красное море", "pref": False, "sea_adj": 4, "teen_adj": 7, "crowd": "medium"}
+    elif country == "Гоа":
+        if "юг" in blob or "южн" in blob or "south" in blob or (lat and lat < 15.38):
+            return {"id": "goa_south", "name": "Южный Гоа (спокойные пляжи)", "pref": True, "sea_adj": 6, "teen_adj": 3, "crowd": "low"}
+        return {"id": "goa_north", "name": "Северный Гоа", "pref": False, "sea_adj": -2, "teen_adj": 4, "crowd": "medium"}
+    return {"id": "other", "name": resort or country, "pref": False, "sea_adj": 0, "teen_adj": 4, "crowd": "medium"}
+
+
+def enrich_family_meta(card, raw_card):
+    """Обогащает карточку честной микролокацией, типом пляжа, TCO (RO vs BB),
+    предупреждениями о сезонности/праздниках и под-оценками для Семейного рейтинга (0–100).
+    Ничего не отсекает — только помогает выбрать лучший баланс цены и качества."""
+    lat, lng = extract_coords(raw_card, card)
+    cn = card.get("country") or ""
+    resort = card.get("resort") or ""
+    hotel = card.get("hotel_name") or ""
+    room_name = card.get("room_name") or ""
+    b_badge = card.get("beach_badge") or ""
+    b_label = card.get("beach_label") or ""
+    b_quote = card.get("beach_quote") or ""
+    b_blob = f"{b_badge} {b_label} {b_quote}"
+    b_m = int(card.get("beach_distance_m") or 0)
+
+    # 1. Честный тип доступа к пляжу
+    b_acc = raw_card.get("beach_access_type") or ""
+    if not b_acc:
+        if card.get("has_shuttle") or "шаттл" in b_blob.lower() or "автобус" in b_blob.lower():
+            b_acc = "shuttle"
+        elif _UNDERPASS_RE.search(b_blob):
+            b_acc = "underpass"
+        elif _ACROSS_ROAD_RE.search(b_blob):
+            b_acc = "across_road"
+        elif raw_card.get("beach_status") == "line2" or _LINE2_TXT_RE.search(b_blob):
+            b_acc = "line2"
+        elif b_m <= 150:
+            b_acc = "direct_sand"
+        elif b_m <= 500:
+            b_acc = "walk"
+        else:
+            b_acc = "distant"
+
+    # 2. Микролокация (бухта / пляж)
+    mz = detect_microzone(cn, resort, hotel, b_quote, lat, lng)
+
+    # 3. Сезонность и праздники по датам проживания
+    checkin = card.get("checkin_date") or ""
+    nights = int(card.get("nights") or 10)
+    alerts = []
+
+    phuket_may_waves = (
+        cn == "Таиланд"
+        and mz["id"] in ("phuket_north", "phuket_west", "phuket_patong", "khaolak")
+        and _dates_overlap(checkin, nights, (4, 29), (10, 20))
+    )
+    if phuket_may_waves:
+        alerts.append({"k": "warn", "t": "🌊 С ~1 мая на Пхукете начинается смена муссона: возможны волны и течения (внимание с 7-леткой)"})
+
+    vn_cn_holidays = (
+        cn in ("Вьетнам", "Таиланд")
+        and _dates_overlap(checkin, nights, (4, 30), (5, 5))
+    )
+    if vn_cn_holidays:
+        if cn == "Вьетнам":
+            alerts.append({"k": "info", "t": "🏮 Даты захватывают праздники Вьетнама (30.04–03.05) и КНР (01–05.05): выше загрузка и цены"})
+        else:
+            alerts.append({"k": "info", "t": "🏮 Даты захватывают «Золотую неделю» КНР (01–05.05): возможен наплыв групп"})
+
+    if b_acc == "shuttle":
+        alerts.append({"k": "warn", "t": "🚌 Шаттл / автобус до пляжа — не прямой выход к морю"})
+    elif b_acc == "underpass":
+        alerts.append({"k": "warn", "t": "🚇 Выход на пляж через подземный переход / тоннель"})
+    elif b_acc == "across_road":
+        alerts.append({"k": "warn", "t": "🛣️ Пляж через дорогу (проезжая часть между отелем и морем)"})
+    elif b_acc == "distant" and b_m > 500:
+        alerts.append({"k": "info", "t": f"🚶 До моря ~{b_m} м пешком"})
+
+    # 4. Оценка пляжа и моря (0..100)
+    if b_acc == "direct_sand":
+        s_beach = 92 if b_m <= 80 else 86
+    elif b_acc == "walk":
+        s_beach = 76 if b_m <= 300 else 66
+    elif b_acc == "across_road":
+        s_beach = 50 if b_m <= 200 else 42
+    elif b_acc == "underpass":
+        s_beach = 44
+    elif b_acc == "line2":
+        s_beach = 48
+    elif b_acc == "distant":
+        s_beach = 46 if b_m <= 800 else 36
+    else:  # shuttle
+        s_beach = 24
+
+    s_beach += mz["sea_adj"]
+    if phuket_may_waves:
+        s_beach -= 10
+    s_beach = max(12, min(100, int(round(s_beach))))
+
+    # 5. Реальный класс, территория и тишина (0..100)
+    stars = int(card.get("hotel_stars") or 0)
+    rat_raw = float(card.get("hotel_rating") or 0)
+    scale = int(card.get("rating_scale") or 5)
+    rat5 = (rat_raw / 2.0) if (scale == 10 and rat_raw > 0) else rat_raw
+
+    h_blob = f"{hotel} {room_name} {b_quote} {resort}"
+    is_resort_green = bool(_RESORT_GREEN_RE.search(h_blob))
+    is_urban = bool(_URBAN_TOWER_RE.search(h_blob))
+
+    if stars >= 5:
+        if rat5 >= 4.5:
+            q_tier, s_qual = "5_luxury", 90
+        elif rat5 >= 4.25 or rat5 == 0:
+            q_tier, s_qual = "5_luxury", 82
+        else:
+            q_tier, s_qual = "5_mass", 62
+            alerts.append({"k": "warn", "t": f"⚠️ Номинальные 5★: рейтинг {rat5:.1f}/5 ниже уровня люкс"})
+    elif stars == 4:
+        if rat5 >= 4.4:
+            q_tier, s_qual = "4_top", 82
+        elif rat5 >= 4.0 or rat5 == 0:
+            q_tier, s_qual = "4_top", 73
+        else:
+            q_tier, s_qual = "standard", 58
+    elif stars == 3:
+        q_tier = "standard"
+        s_qual = 64 if rat5 >= 4.3 else (56 if rat5 == 0 else 50)
+    else:
+        q_tier = "standard"
+        s_qual = 54 if rat5 >= 4.3 else 40
+
+    if is_resort_green:
+        s_qual += 7
+    if is_urban:
+        s_qual -= 8
+    if mz["crowd"] == "low":
+        s_qual += 5
+    elif mz["crowd"] == "high":
+        s_qual -= 7
+    if vn_cn_holidays and mz["crowd"] != "low":
+        s_qual -= 5
+    s_qual = max(15, min(100, int(round(s_qual))))
+
+    # 6. TCO (полная стоимость с учётом завтраков на 5 чел. для RO)
+    tot = int(card.get("total_price_rub") or 0)
+    meal = (card.get("meal_type") or "").upper()
+    tco_extra = 0
+    if meal == "RO" and tot > 0:
+        per_pax_day = 1100 if stars >= 5 else (850 if stars == 4 else 650)
+        tco_extra = int(round((per_pax_day * 5 * max(1, nights)) / 1000.0)) * 1000
+        alerts.append({"k": "info", "t": f"🍳 Питание RO (без завтраков): реальный бюджет +~{tco_extra // 1000} т.₽ на завтраки для 5 чел."})
+    tco_rub = tot + tco_extra
+
+    # 7. Удобство для семьи (2 взр + 7, 13, 15 лет), досуг и перелёт (0..100)
+    s_fam = 68
+    is_2rooms = ("2" in str(card.get("rooms_config") or "")) or (card.get("rooms_short") == "2н")
+    is_villa_fam = bool(_FAMILY_VILLA_RE.search(f"{room_name} {hotel}"))
+    if is_villa_fam:
+        s_fam += 12
+    elif not is_2rooms:
+        s_fam += 8
+    else:
+        s_fam += 1
+        alerts.append({"k": "info", "t": "🚪 Размещение в 2 номерах: при брони уточните смежные двери (connecting rooms)"})
+
+    if meal in ("UAI", "AI"):
+        s_fam += 9
+    elif meal in ("FB", "HB"):
+        s_fam += 6
+    elif meal == "BB":
+        s_fam += 3
+    elif meal == "RO":
+        s_fam -= 5
+
+    stops = card.get("stops")
+    if stops == 0:
+        s_fam += 10
+    elif stops == 1:
+        s_fam += 2
+    elif stops is not None and stops >= 2:
+        s_fam -= 10
+
+    if card.get("gulf_status") == "gulf_risk":
+        s_fam -= 18
+
+    road_km = card.get("road_km")
+    if road_km is not None:
+        if road_km <= 25:
+            s_fam += 4
+        elif road_km >= 140:
+            s_fam -= 8
+
+    # Проверка аномально дорогого перелёта (классика монопольного Самуи USM)
+    fl_p = card.get("flight_price_rub") or 0
+    if card.get("source") == "diy_combo" and tot > 0 and fl_p > 0:
+        fl_share = int(round(100.0 * fl_p / tot))
+        if fl_share >= 68:
+            alerts.append({"k": "info", "t": f"✈️ Перелёт съедает {fl_share}% бюджета ({fl_p // 1000} т.₽ на 5 чел.)"})
+
+    s_fam += mz["teen_adj"]
+    s_fam = max(15, min(100, int(round(s_fam))))
+
+    card["mz"] = mz["name"]
+    card["mz_id"] = mz["id"]
+    card["mz_pref"] = bool(mz["pref"])
+    card["b_acc"] = b_acc
+    card["q_tier"] = q_tier
+    card["is_green"] = is_resort_green
+    card["tco_rub"] = tco_rub
+    card["tco_extra"] = tco_extra
+    card["s_beach"] = s_beach
+    card["s_qual"] = s_qual
+    card["s_fam"] = s_fam
+    card["alerts"] = alerts
+    return card
+
+
 def load_json_runs(path):
     if not os.path.exists(path):
         return []
@@ -298,7 +608,7 @@ def collect_tv_offers(tv_run, cn):
         top = (tv_run.get("countries") or {}).get(cn) or []
         raw_list = list(top) + list(tbl)
     for c in raw_list:
-        card = normalize_tourvisor_card(c, cn)
+        card = enrich_family_meta(normalize_tourvisor_card(c, cn), c)
         # Египет: СТРОГО только классические туроператоры с гарантиями (без GDS-сборщиков)
         if cn == "Египет" and card["source"] != "tour_classic":
             continue
@@ -322,7 +632,7 @@ def collect_av_offers(av_run, cn):
     for item in combos:
         if item.get("group_markup_pct") is None:
             continue
-        card = normalize_aviasales_combo(item, cn)
+        card = enrich_family_meta(normalize_aviasales_combo(item, cn), item)
         k = (card["departure_city"], card["hotel_name"], card["checkin_date"], card["nights"], card["total_price_rub"])
         if k in seen:
             continue
@@ -940,6 +1250,60 @@ html, body {{
   background: #1e293b; color: #f8fafc; border: 1px solid rgba(148,163,184,0.35);
   padding: 7px 12px; border-radius: 9px; font-size: 11.5px; z-index: 200; display: none; max-width: 92vw; text-align: center;
 }}
+/* Семейный рейтинг (0–100), предупреждения и диагностика */
+.fscore {{
+  display: inline-flex; align-items: center; gap: 1px; font-size: 9.5px; font-weight: 800;
+  padding: 1px 4.5px; border-radius: 5px; line-height: 1.25; white-space: nowrap; flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}}
+.fscore.hi {{ background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.42); }}
+.fscore.mid {{ background: rgba(245, 158, 11, 0.2); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.4); }}
+.fscore.low {{ background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.28); }}
+.mz-tag {{
+  display: inline-block; font-size: 9px; font-weight: 700; padding: 0.5px 4px; border-radius: 4px;
+  background: rgba(56, 189, 248, 0.13); color: #bae6fd; margin-left: 3px;
+}}
+.mz-tag.pref {{ background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }}
+.score-box {{
+  background: linear-gradient(180deg, rgba(16,185,129,0.08), rgba(15,23,42,0.5));
+  border: 1px solid rgba(16,185,129,0.35); border-radius: 10px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 5px;
+}}
+.score-head {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+.score-big {{ font-size: 16px; font-weight: 800; color: #6ee7b7; }}
+.score-big.mid {{ color: #fde68a; }}
+.score-big.low {{ color: #cbd5e1; }}
+.score-bars {{ display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; }}
+.sbar-row {{ display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; color: #cbd5e1; }}
+.sbar-top {{ display: flex; justify-content: space-between; font-weight: 700; }}
+.sbar-track {{ height: 5px; border-radius: 4px; background: rgba(148,163,184,0.18); overflow: hidden; }}
+.sbar-fill {{ height: 100%; border-radius: 4px; background: #10b981; }}
+.sbar-fill.mid {{ background: #f59e0b; }}
+.sbar-fill.low {{ background: #64748b; }}
+.alert-list {{ display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }}
+.alert-pill {{
+  font-size: 11px; line-height: 1.3; padding: 5px 7px; border-radius: 7px;
+  border: 1px solid rgba(56,189,248,0.28); background: rgba(56,189,248,0.08); color: #e2e8f0;
+}}
+.alert-pill.warn {{
+  border-color: rgba(251,146,60,0.45); background: rgba(251,146,60,0.1); color: #fed7aa;
+}}
+.diag-box {{
+  margin: 7px; padding: 9px 10px; border-radius: 10px;
+  background: linear-gradient(180deg, rgba(56,189,248,0.12), rgba(15,23,42,0.8));
+  border: 1px solid rgba(56,189,248,0.38); display: flex; flex-direction: column; gap: 6px;
+  font-size: 11.5px; color: #e2e8f0;
+}}
+.diag-acts {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+.preset-row {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }}
+.slider-row {{
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; font-size: 11px; color: #e2e8f0;
+}}
+.slider-row input[type=range] {{ grid-column: 1 / -1; width: 100%; accent-color: #10b981; margin: 0; }}
+.soft-flt-row {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
+.soft-flt-row .inp {{ flex: 1 1 130px; padding: 6px 8px; font-size: 11.5px; }}
+.soft-chk {{ display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #e2e8f0; cursor: pointer; }}
+.soft-chk input {{ width: 16px; height: 16px; accent-color: #10b981; }}
 </style>
 </head>
 <body>
@@ -995,16 +1359,18 @@ html, body {{
         <input class="tbl-input" id="tblSearch" type="search" placeholder="Поиск: город, отель, курорт, оператор…">
         <select class="tbl-select" id="tblSort">
           <option value="date_desc">Свежие</option>
+          <option value="score_desc">🎯 Рейтинг</option>
           <option value="price_asc">Дешевле</option>
         </select>
       </div>
       <div class="tbl-scroll">
         <div id="favPinBoard"></div>
+        <div id="smartDiagBox"></div>
         <table class="hist-table">
           <thead>
             <tr>
               <th>Даты · Тип</th>
-              <th>Цена</th>
+              <th>Цена · 🎯</th>
               <th>Отель · Пляж</th>
               <th>Рейс</th>
             </tr>
@@ -1051,6 +1417,50 @@ html, body {{
             <button class="pill-btn active" id="favAirlineAddBtn" type="button">+ Добавить</button>
           </div>
           <div class="chips" id="favAirlinesSug"></div>
+        </div>
+      </div>
+
+      <div class="set-card" style="border-color:rgba(16,185,129,0.38);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <div class="set-title" style="color:#6ee7b7;">🎯 Рейтинг по пожеланиям семьи (0–100)</div>
+          <button class="pill-btn" id="resetScoreBtn" type="button">Сбросить</button>
+        </div>
+        <div class="hint">Ничего не скрывает и не удорожает выдачу — просто оценивает каждый отель под вашу семью (2 взр + дети 7, 13 и 15 лет): честная 1-я линия, спокойные бухты, реальный класс, цена с учётом завтраков (TCO) и удобство перелёта.</div>
+        <div class="preset-row">
+          <button class="pill-btn" data-spreset="balance" type="button">⚖️ Баланс</button>
+          <button class="pill-btn" data-spreset="quality" type="button">💎 Качество</button>
+          <button class="pill-btn" data-spreset="value" type="button">💰 Выгода</button>
+        </div>
+        <div class="slider-row">
+          <span>🏖️ Пляж, 1-я линия и спокойное море</span><b id="wBeachVal">30%</b>
+          <input id="wBeach" type="range" min="0" max="60" step="5" value="30">
+        </div>
+        <div class="slider-row">
+          <span>💎 Класс отеля, зелёная территория, тишина</span><b id="wQualVal">25%</b>
+          <input id="wQual" type="range" min="0" max="60" step="5" value="25">
+        </div>
+        <div class="slider-row">
+          <span>💰 Цена и TCO (учёт завтраков на 5 чел.)</span><b id="wPriceVal">25%</b>
+          <input id="wPrice" type="range" min="0" max="60" step="5" value="25">
+        </div>
+        <div class="slider-row">
+          <span>👨‍👩‍👧‍👦 Семья (7·13·15 лет), номера и перелёт</span><b id="wFamVal">20%</b>
+          <input id="wFam" type="range" min="0" max="60" step="5" value="20">
+        </div>
+        <div class="fav-field">
+          <div class="fav-lbl">🔎 Необязательные мягкие фильтры таблицы (по умолчанию выкл.)</div>
+          <div class="soft-flt-row">
+            <input class="inp" id="softBudgetInp" type="number" min="0" step="10000" placeholder="Потолок бюджета ₽ (пусто = без лимита)">
+            <select class="tbl-select" id="softBudgetScope">
+              <option value="total">Весь тур / сборка</option>
+              <option value="hotel">Только отель</option>
+            </select>
+          </div>
+          <label class="soft-chk">
+            <input type="checkbox" id="softFirstLineChk">
+            <span>🏖️ Скрыть шаттл / через дорогу / подземный переход (строго 1-я линия)</span>
+          </label>
+          <div class="hint">Если с мягким фильтром окажется 0 отелей — вместо пустого экрана покажется реальный порог цены и кнопки быстрого компромисса.</div>
         </div>
       </div>
 
@@ -1163,6 +1573,93 @@ function filterOffers(run, cn) {{
 function bestOffer(run, cn) {{
   const list = filterOffers(run, cn);
   return list.length ? list[0] : null;
+}}
+
+// === СЕМЕЙНЫЙ РЕЙТИНГ (0–100) И МЯГКИЕ ФИЛЬТРЫ ===
+const SCORE_CFG_KEY = "tour_avia_v_score_cfg_v1";
+const SCORE_PRESETS = {{
+  balance: {{ wBeach: 30, wQual: 25, wPrice: 25, wFam: 20 }},
+  quality: {{ wBeach: 35, wQual: 35, wPrice: 10, wFam: 20 }},
+  value:   {{ wBeach: 20, wQual: 15, wPrice: 50, wFam: 15 }},
+}};
+function defaultScoreCfg() {{
+  return {{ wBeach: 30, wQual: 25, wPrice: 25, wFam: 20, budgetMax: 0, budgetScope: "total", strictFirstLine: false }};
+}}
+function loadScoreCfg() {{
+  try {{
+    const raw = localStorage.getItem(SCORE_CFG_KEY);
+    if (raw) {{
+      const p = JSON.parse(raw);
+      if (p && typeof p === "object") return Object.assign(defaultScoreCfg(), p);
+    }}
+  }} catch (_) {{}}
+  return defaultScoreCfg();
+}}
+let scoreCfg = loadScoreCfg();
+function saveScoreCfg(msg) {{
+  try {{ localStorage.setItem(SCORE_CFG_KEY, JSON.stringify(scoreCfg)); }} catch (_) {{}}
+  if (msg) showToast(msg);
+}}
+
+function minTcoForOffers(offers) {{
+  let minT = 0;
+  for (const o of (offers || [])) {{
+    const t = o.tco_rub || o.total_price_rub || 0;
+    if (t > 0 && (minT === 0 || t < minT)) minT = t;
+  }}
+  return minT || 300000;
+}}
+
+function calcFamilyScore(card, minTco) {{
+  const sBeach = Number(card.s_beach != null ? card.s_beach : 65);
+  const sQual = Number(card.s_qual != null ? card.s_qual : 65);
+  const sFam = Number(card.s_fam != null ? card.s_fam : 65);
+  const tco = Number(card.tco_rub || card.total_price_rub || 0);
+  const base = Math.max(1, Number(minTco || tco || 300000));
+  let sPrice = 75;
+  if (tco > 0) {{
+    const ratio = tco / base;
+    if (ratio <= 1.0) sPrice = 98;
+    else if (ratio <= 1.15) sPrice = Math.round(98 - (ratio - 1.0) * 60);
+    else if (ratio <= 1.6) sPrice = Math.round(89 - (ratio - 1.15) * 62);
+    else sPrice = Math.max(20, Math.round(61 - (ratio - 1.6) * 35));
+  }}
+  const wb = Number(scoreCfg.wBeach || 0);
+  const wq = Number(scoreCfg.wQual || 0);
+  const wp = Number(scoreCfg.wPrice || 0);
+  const wf = Number(scoreCfg.wFam || 0);
+  const wSum = (wb + wq + wp + wf) || 100;
+  const total = Math.max(1, Math.min(100, Math.round(
+    (sBeach * wb + sQual * wq + sPrice * wp + sFam * wf) / wSum
+  )));
+  const cls = total >= 78 ? "hi" : (total >= 62 ? "mid" : "low");
+  return {{ total, sBeach, sQual, sPrice, sFam, cls }};
+}}
+
+function scoreBadgeHtml(sc) {{
+  return `<span class="fscore ${{sc.cls}}" title="Семейный рейтинг по вашим пожеланиям: ${{sc.total}}/100">🎯${{sc.total}}</span>`;
+}}
+
+function isStrictFirstLine(card) {{
+  const acc = card.b_acc || "";
+  if (acc === "direct_sand") return true;
+  if (acc === "shuttle" || acc === "across_road" || acc === "underpass" || acc === "line2" || acc === "distant") return false;
+  return !card.has_shuttle && (card.beach_distance_m || 0) <= 150;
+}}
+
+function passesSoftFilters(card) {{
+  if (scoreCfg.strictFirstLine && !isStrictFirstLine(card)) return false;
+  const lim = Number(scoreCfg.budgetMax || 0);
+  if (lim > 0) {{
+    if (scoreCfg.budgetScope === "hotel") {{
+      const hp = card.hotel_price_rub;
+      const cmp = (hp != null && hp > 0) ? hp : (card.total_price_rub || 0);
+      if (cmp > lim) return false;
+    }} else {{
+      if ((card.total_price_rub || 0) > lim) return false;
+    }}
+  }}
+  return true;
 }}
 
 function pearson(xs, ys) {{
@@ -1328,19 +1825,25 @@ function renderHotels(run) {{
     return;
   }}
 
+  const minTcoByCn = {{}};
+  APP.countries.forEach((cn) => {{ minTcoByCn[cn] = minTcoForOffers(filterOffers(run, cn)); }});
+
   items.forEach(({{ card, badge, color }}) => {{
     const row = document.createElement("div");
     row.className = "hrow";
     row.style.setProperty("--accent", color);
     const starsStr = card.hotel_stars ? `${{card.hotel_stars}}★` : "";
     const ratStr = card.hotel_rating > 0 ? Number(card.hotel_rating).toFixed(1) : "";
-    const beachWarn = card.has_shuttle ? " warn" : "";
+    const beachWarn = (card.has_shuttle || card.b_acc === "across_road" || card.b_acc === "underpass") ? " warn" : "";
+    const minTco = minTcoByCn[card.country] || card.tco_rub || card.total_price_rub;
+    const sc = calcFamilyScore(card, minTco);
     row.innerHTML = `
       <div class="hrow-body">
         <div class="hrow-l1">
           <span class="cbadge">${{esc(badge)}}</span>
           <span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span>
           <span class="hprice">${{fmtRub(card.total_price_rub)}}</span>
+          ${{scoreBadgeHtml(sc)}}
           <span class="hcity">${{esc(shortCity(card.departure_city))}}</span>
           <span class="hdates">${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н</span>
         </div>
@@ -1353,7 +1856,7 @@ function renderHotels(run) {{
         </div>
       </div>
       <div class="hopen">↗</div>`;
-    row.onclick = () => openModal(card, run.timestamp_msk);
+    row.onclick = () => openModal(card, run.timestamp_msk, minTco);
     list.appendChild(row);
   }});
 }}
@@ -1626,21 +2129,24 @@ function renderFavPinBoard() {{
       sec.appendChild(sHead);
 
       if (curList.length) {{
+        const favMinTco = minTcoForOffers(filterOffers(run, tblCountry));
         curList.slice(0, 3).forEach((card) => {{
           const hit = document.createElement("div");
           hit.className = "fav-hit";
+          const sc = calcFamilyScore(card, favMinTco);
           const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️без ОАЭ" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
           hit.innerHTML = `
             <div class="fav-hit-main">
               <div class="fav-hit-l1">
                 <span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span>
                 <b style="color:#fff">${{fmtRub(card.total_price_rub)}}</b>
+                ${{scoreBadgeHtml(sc)}}
                 <span style="color:#cbd5e1">${{esc(shortCity(card.departure_city))}} · ${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н</span>
               </div>
-              <div class="fav-hit-l2">${{esc(card.hotel_name)}} · ${{esc(card.resort)}} · ${{esc(card.flight_badge)}} ${{gTag}} · ${{esc(card.airlines)}}</div>
+              <div class="fav-hit-l2">${{esc(card.hotel_name)}} · ${{esc(card.mz || card.resort)}} · ${{esc(card.flight_badge)}} ${{gTag}} · ${{esc(card.airlines)}}</div>
             </div>
             <span style="color:#fde68a;font-size:12px;">↗</span>`;
-          hit.onclick = () => openModal(card, runTs);
+          hit.onclick = () => openModal(card, runTs, favMinTco);
           sec.appendChild(hit);
         }});
       }} else {{
@@ -1710,34 +2216,90 @@ function renderTableTabs() {{
 function renderTableView() {{
   renderTableTabs();
   renderFavPinBoard();
+  const diagEl = document.getElementById("smartDiagBox");
+  diagEl.innerHTML = "";
   const q = (document.getElementById("tblSearch").value || "").trim().toLowerCase();
   const sortMode = document.getElementById("tblSort").value;
   const groupsMap = new Map();
+  let rawMatchedCount = 0;
+  let softMinPrice = 0;
+  let softMinHotel = 0;
+  let firstLineCount = 0;
 
   APP.runs.forEach((run, rIdx) => {{
     const offers = filterOffers(run, tblCountry);
+    const minTco = minTcoForOffers(offers);
     offers.forEach((card) => {{
       if (q) {{
-        const hay = `${{card.hotel_name}} ${{card.resort}} ${{card.departure_city}} ${{card.tour_operator}} ${{card.airlines}} ${{card.source_label}}`.toLowerCase();
+        const hay = `${{card.hotel_name}} ${{card.resort}} ${{card.mz || ""}} ${{card.departure_city}} ${{card.tour_operator}} ${{card.airlines}} ${{card.source_label}}`.toLowerCase();
         if (!hay.includes(q)) return;
       }}
-      const city = card.departure_city || "Вылет";
-      const gKey = `${{rIdx}}||${{city}}`;
+      rawMatchedCount += 1;
       const p = card.total_price_rub || 0;
+      if (p > 0 && (softMinPrice === 0 || p < softMinPrice)) softMinPrice = p;
+      const hp = card.hotel_price_rub || 0;
+      if (hp > 0 && (softMinHotel === 0 || hp < softMinHotel)) softMinHotel = hp;
+      if (isStrictFirstLine(card)) firstLineCount += 1;
+
+      if (!passesSoftFilters(card)) return;
+
+      const sc = calcFamilyScore(card, minTco);
+      const city = card.departure_city || "Вылет";
+      const gKey = sortMode === "score_desc" ? `score||${{rIdx}}` : `${{rIdx}}||${{city}}`;
       if (!groupsMap.has(gKey)) {{
-        groupsMap.set(gKey, {{ rIdx, ts: run.timestamp_msk, city, minPrice: p, rows: [] }});
+        groupsMap.set(gKey, {{
+          rIdx, ts: run.timestamp_msk,
+          city: sortMode === "score_desc" ? `🎯 Топ по рейтингу семьи` : city,
+          isScoreGrp: sortMode === "score_desc",
+          minPrice: p, maxScore: sc.total, rows: []
+        }});
       }}
       const grp = groupsMap.get(gKey);
       if (p > 0 && (grp.minPrice === 0 || p < grp.minPrice)) grp.minPrice = p;
-      grp.rows.push({{ ts: run.timestamp_msk, card }});
+      if (sc.total > grp.maxScore) grp.maxScore = sc.total;
+      grp.rows.push({{ ts: run.timestamp_msk, card, sc, minTco }});
     }});
   }});
 
+  const hasSoftActive = Boolean(scoreCfg.strictFirstLine || Number(scoreCfg.budgetMax || 0) > 0);
+  if (hasSoftActive && rawMatchedCount > 0) {{
+    const shownCount = Array.from(groupsMap.values()).reduce((s, g) => s + g.rows.length, 0);
+    if (shownCount === 0) {{
+      const lim = Number(scoreCfg.budgetMax || 0);
+      const scopeLbl = scoreCfg.budgetScope === "hotel" ? "отель" : "весь тур";
+      const realMin = (scoreCfg.budgetScope === "hotel" && softMinHotel > 0) ? softMinHotel : softMinPrice;
+      const box = document.createElement("div");
+      box.className = "diag-box";
+      box.innerHTML = `
+        <div><b>💡 Умная диагностика фильтров («${{esc(tblCountry)}}»):</b> по строгим ограничениям найдено <b>0</b> из ${{rawMatchedCount}} предложений.</div>
+        <div style="font-size:11px;color:#cbd5e1">
+          ${{lim > 0 ? `• Ваш лимит на ${{scopeLbl}}: <b>${{fmtRub(lim)}}</b> — реальный минимум сейчас: <b>${{fmtRub(realMin)}}</b>.<br>` : ""}}
+          ${{scoreCfg.strictFirstLine ? `• Строго 1-я линия (без дороги/шаттла): найдено <b>${{firstLineCount}}</b> шт.` : ""}}
+        </div>
+        <div class="diag-acts">
+          ${{lim > 0 ? `<button class="pill-btn active" id="diagClearBudget" type="button">Снять лимит бюджета (от ${{fmtK(realMin)}}₽)</button>` : ""}}
+          ${{scoreCfg.strictFirstLine ? `<button class="pill-btn active" id="diagAllowLine2" type="button">Разрешить 2-ю линию / пешком</button>` : ""}}
+          <button class="pill-btn" id="diagResetAll" type="button">Сбросить мягкие фильтры</button>
+        </div>`;
+      diagEl.appendChild(box);
+      const b1 = document.getElementById("diagClearBudget");
+      if (b1) b1.onclick = () => {{ scoreCfg.budgetMax = 0; saveScoreCfg("Лимит бюджета снят"); renderTableView(); }};
+      const b2 = document.getElementById("diagAllowLine2");
+      if (b2) b2.onclick = () => {{ scoreCfg.strictFirstLine = false; saveScoreCfg("Показаны все линии пляжа"); renderTableView(); }};
+      const b3 = document.getElementById("diagResetAll");
+      if (b3) b3.onclick = () => {{ scoreCfg.budgetMax = 0; scoreCfg.strictFirstLine = false; saveScoreCfg("Мягкие фильтры сброшены"); renderTableView(); }};
+    }}
+  }}
+
   const groups = Array.from(groupsMap.values());
-  groups.forEach((g) => g.rows.sort((a, b) => (a.card.total_price_rub || 0) - (b.card.total_price_rub || 0)));
-  if (sortMode === "price_asc") {{
+  if (sortMode === "score_desc") {{
+    groups.forEach((g) => g.rows.sort((a, b) => (b.sc.total - a.sc.total) || ((a.card.total_price_rub || 0) - (b.card.total_price_rub || 0))));
+    groups.sort((a, b) => b.rIdx - a.rIdx);
+  }} else if (sortMode === "price_asc") {{
+    groups.forEach((g) => g.rows.sort((a, b) => (a.card.total_price_rub || 0) - (b.card.total_price_rub || 0)));
     groups.sort((a, b) => (a.minPrice - b.minPrice) || (b.rIdx - a.rIdx));
   }} else {{
+    groups.forEach((g) => g.rows.sort((a, b) => (a.card.total_price_rub || 0) - (b.card.total_price_rub || 0)));
     groups.sort((a, b) => (b.rIdx - a.rIdx) || (a.minPrice - b.minPrice));
   }}
 
@@ -1751,19 +2313,25 @@ function renderTableView() {{
   const runCounters = {{}};
   groups.forEach((grp) => {{
     runCounters[grp.rIdx] = (runCounters[grp.rIdx] || 0) + 1;
-    const isFavCity = (favorites.cities || []).some((fc) => cardMatchesCity({{ departure_city: grp.city }}, fc));
+    const isFavCity = !grp.isScoreGrp && (favorites.cities || []).some((fc) => cardMatchesCity({{ departure_city: grp.city }}, fc));
     const gTr = document.createElement("tr");
     gTr.className = "t-group" + (isFavCity ? " is-fav-grp" : "");
+    const titleStr = grp.isScoreGrp
+      ? `🎯 Лучшие по рейтингу семьи · ${{esc(shortTs(grp.ts))}}`
+      : `${{runCounters[grp.rIdx]}}. ${{isFavCity ? "⭐ " : ""}}✈️ ${{esc(grp.city)}} · ${{esc(shortTs(grp.ts))}}`;
+    const metaStr = grp.isScoreGrp
+      ? `макс 🎯${{grp.maxScore}} · от ${{fmtRub(grp.minPrice)}} · ${{grp.rows.length}} шт.`
+      : `от ${{fmtRub(grp.minPrice)}} · макс 🎯${{grp.maxScore}} · ${{grp.rows.length}} шт.`;
     gTr.innerHTML = `
       <td colspan="4">
         <div class="t-group-flex">
-          <span class="t-group-title">${{runCounters[grp.rIdx]}}. ${{isFavCity ? "⭐ " : ""}}✈️ ${{esc(grp.city)}} · ${{esc(shortTs(grp.ts))}}</span>
-          <span class="t-group-meta">от ${{fmtRub(grp.minPrice)}} · ${{grp.rows.length}} шт.</span>
+          <span class="t-group-title">${{titleStr}}</span>
+          <span class="t-group-meta">${{metaStr}}</span>
         </div>
       </td>`;
     tbody.appendChild(gTr);
 
-    grp.rows.forEach(({{ ts, card }}) => {{
+    grp.rows.forEach(({{ ts, card, sc, minTco }}) => {{
       const tr = document.createElement("tr");
       const favTags = getCardFavoriteTags(card);
       const isFav = favTags.length > 0;
@@ -1774,13 +2342,16 @@ function renderTableView() {{
       const stars = card.hotel_stars ? `${{card.hotel_stars}}★` : "";
       const rat = card.hotel_rating > 0 ? Number(card.hotel_rating).toFixed(1) : "";
       const dist = card.beach_distance_m ? `${{card.beach_distance_m}}м` : "1л";
+      const bMark = card.b_acc === "shuttle" ? "🚌" : (card.b_acc === "across_road" ? "🛣️" : (card.b_acc === "underpass" ? "🚇" : "🏖️"));
+      const mzHtml = card.mz ? `<span class="mz-tag${{card.mz_pref ? " pref" : ""}}">${{esc(card.mz)}}</span>` : "";
+      const cityNote = grp.isScoreGrp ? ` · ✈️${{esc(shortCity(card.departure_city))}}` : "";
       const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️ок" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
       tr.innerHTML = `
         <td style="white-space:nowrap;">${{isFav ? '<span class="fav-star">⭐</span>' : ''}}${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н<span class="t-sub"><span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span> ${{esc(card.rooms_short)}}</span></td>
-        <td class="t-price">${{fmtK(card.total_price_rub)}}₽<span class="t-sub">${{esc(card.meal_type)}}</span></td>
-        <td><div class="t-hotel">${{esc(card.hotel_name)}}${{favBadges}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}} · ${{esc(card.resort)}} · 🏖️${{esc(dist)}}${{card.road_km ? " · 🚗" + card.road_km + "км" : ""}}</span></td>
+        <td class="t-price">${{fmtK(card.total_price_rub)}}₽<span class="t-sub">${{scoreBadgeHtml(sc)}} ${{esc(card.meal_type)}}</span></td>
+        <td><div class="t-hotel">${{esc(card.hotel_name)}}${{favBadges}}${{mzHtml}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}}${{cityNote}} · ${{bMark}}${{esc(dist)}}${{card.road_km ? " · 🚗" + card.road_km + "км" : ""}}${{card.tco_extra ? " · 🍳RO" : ""}}</span></td>
         <td style="white-space:nowrap;font-size:10px;">${{esc(card.flight_badge)}} ${{gTag}}<span class="t-sub">${{esc((card.airlines || card.tour_operator || "").slice(0,15))}}</span></td>`;
-      tr.onclick = () => openModal(card, ts);
+      tr.onclick = () => openModal(card, ts, minTco);
       tbody.appendChild(tr);
     }});
   }});
@@ -1870,8 +2441,77 @@ document.getElementById("resetFavBtn").addEventListener("click", () => {{
   renderFavEditor();
 }});
 
+function renderScoreEditor() {{
+  const map = [
+    ["wBeach", "wBeachVal"],
+    ["wQual", "wQualVal"],
+    ["wPrice", "wPriceVal"],
+    ["wFam", "wFamVal"],
+  ];
+  const sum = (Number(scoreCfg.wBeach || 0) + Number(scoreCfg.wQual || 0) + Number(scoreCfg.wPrice || 0) + Number(scoreCfg.wFam || 0)) || 100;
+  map.forEach(([id, lbl]) => {{
+    const el = document.getElementById(id);
+    if (el) el.value = scoreCfg[id];
+    const vEl = document.getElementById(lbl);
+    if (vEl) vEl.textContent = Math.round((Number(scoreCfg[id] || 0) * 100) / sum) + "%";
+  }});
+  const bInp = document.getElementById("softBudgetInp");
+  if (bInp) bInp.value = scoreCfg.budgetMax > 0 ? String(scoreCfg.budgetMax) : "";
+  const bSc = document.getElementById("softBudgetScope");
+  if (bSc) bSc.value = scoreCfg.budgetScope || "total";
+  const fChk = document.getElementById("softFirstLineChk");
+  if (fChk) fChk.checked = Boolean(scoreCfg.strictFirstLine);
+
+  document.querySelectorAll("[data-spreset]").forEach((btn) => {{
+    const pr = SCORE_PRESETS[btn.dataset.spreset];
+    const match = pr && pr.wBeach === Number(scoreCfg.wBeach) && pr.wQual === Number(scoreCfg.wQual)
+      && pr.wPrice === Number(scoreCfg.wPrice) && pr.wFam === Number(scoreCfg.wFam);
+    btn.classList.toggle("active", Boolean(match));
+  }});
+}}
+
+["wBeach", "wQual", "wPrice", "wFam"].forEach((id) => {{
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("input", () => {{
+    scoreCfg[id] = Number(el.value || 0);
+    saveScoreCfg();
+    renderScoreEditor();
+    renderDashboard(false);
+  }});
+}});
+document.querySelectorAll("[data-spreset]").forEach((btn) => {{
+  btn.addEventListener("click", () => {{
+    const pr = SCORE_PRESETS[btn.dataset.spreset];
+    if (!pr) return;
+    Object.assign(scoreCfg, pr);
+    saveScoreCfg("🎯 Профиль рейтинга обновлён");
+    renderScoreEditor();
+    renderDashboard(false);
+  }});
+}});
+document.getElementById("softBudgetInp").addEventListener("change", (e) => {{
+  const v = Math.max(0, parseInt(e.target.value || "0", 10) || 0);
+  scoreCfg.budgetMax = v;
+  saveScoreCfg(v > 0 ? `Мягкий потолок бюджета: ${{fmtRub(v)}}` : "Лимит бюджета отключён");
+}});
+document.getElementById("softBudgetScope").addEventListener("change", (e) => {{
+  scoreCfg.budgetScope = e.target.value || "total";
+  saveScoreCfg("Область лимита обновлена");
+}});
+document.getElementById("softFirstLineChk").addEventListener("change", (e) => {{
+  scoreCfg.strictFirstLine = Boolean(e.target.checked);
+  saveScoreCfg(scoreCfg.strictFirstLine ? "Включена строгая 1-я линия в таблице" : "Показаны все линии пляжа");
+}});
+document.getElementById("resetScoreBtn").addEventListener("click", () => {{
+  scoreCfg = defaultScoreCfg();
+  saveScoreCfg("🎯 Сброшены веса и мягкие фильтры");
+  renderScoreEditor();
+  renderDashboard(false);
+}});
+
 function renderSettingsView() {{
   renderFavEditor();
+  renderScoreEditor();
   const cWrap = document.getElementById("activeCitiesView");
   const cities = (APP.tv_settings && APP.tv_settings.departure_cities) || [];
   cWrap.innerHTML = cities.map((c) => `<span class="chip">${{esc(c)}}</span>`).join("");
@@ -1923,10 +2563,24 @@ document.getElementById("runBothBtn").addEventListener("click", async () => {{
 }});
 
 // === МОДАЛЬНОЕ ОКНО ПОДРОБНОСТЕЙ ===
-function openModal(card, runTs) {{
+function openModal(card, runTs, minTco) {{
   const sheet = document.getElementById("sheet");
   const stars = card.hotel_stars ? card.hotel_stars + "★" : "";
   const rating = card.hotel_rating > 0 ? ` · рейтинг ${{Number(card.hotel_rating).toFixed(1)}}/${{card.rating_scale || 5}}` : "";
+  const sc = calcFamilyScore(card, minTco || card.tco_rub || card.total_price_rub);
+  const sbar = (lbl, val) => {{
+    const bc = val >= 78 ? "" : (val >= 60 ? " mid" : " low");
+    return `<div class="sbar-row"><div class="sbar-top"><span>${{lbl}}</span><span>${{val}}</span></div><div class="sbar-track"><div class="sbar-fill${{bc}}" style="width:${{Math.max(6, Math.min(100, val))}}%"></div></div></div>`;
+  }};
+  const alertsHtml = (card.alerts && card.alerts.length)
+    ? `<div class="alert-list">${{card.alerts.map((a) => `<div class="alert-pill ${{a.k === "warn" ? "warn" : ""}}">${{esc(a.t)}}</div>`).join("")}}</div>`
+    : "";
+  const mzLine = card.mz
+    ? `<div style="font-size:11px;color:#cbd5e1">📍 Зона: <b>${{esc(card.mz)}}</b>${{card.mz_pref ? ` <span class="mz-tag pref">⭐ приоритетная бухта</span>` : ""}}</div>`
+    : "";
+  const tcoLine = card.tco_extra > 0
+    ? `<div class="sub" style="color:#fde68a">🍳 С учётом завтраков на 5 чел. (TCO): <b>~${{fmtRub(card.tco_rub)}}</b> (+${{fmtRub(card.tco_extra)}})</div>`
+    : "";
 
   let gulfBoxCls = "ok", gulfTitle = "🛡️ Безопасный перелёт (без Персидского залива)", gulfDesc = "";
   if (card.gulf_status === "safe_direct") {{
@@ -1998,7 +2652,23 @@ function openModal(card, runTs) {{
     <div class="sheet-price">
       <div class="big">${{esc(card.price_breakdown || fmtRub(card.total_price_rub))}}</div>
       <div class="sub">${{priceSub}}</div>
+      ${{tcoLine}}
       <div class="sub">Вылет: <b>${{esc(card.departure_city)}}</b> · ${{esc(shortDate(card.checkin_date))}}.2027 · <b>${{card.nights}} ноч.</b>${{card.road_km ? ` · 🚗 ${{card.road_km}} км до аэропорта` : ""}}</div>
+    </div>
+
+    <div class="score-box">
+      <div class="score-head">
+        <span class="box-label" style="color:#a7f3d0">🎯 Рейтинг по пожеланиям семьи</span>
+        <span class="score-big ${{sc.cls === "hi" ? "" : sc.cls}}">${{sc.total}} / 100</span>
+      </div>
+      ${{mzLine}}
+      <div class="score-bars">
+        ${{sbar("🏖️ Пляж и море", sc.sBeach)}}
+        ${{sbar("💎 Класс и тишина", sc.sQual)}}
+        ${{sbar("💰 Цена / TCO", sc.sPrice)}}
+        ${{sbar("👨‍👩‍👧‍👦 Семья и рейс", sc.sFam)}}
+      </div>
+      ${{alertsHtml}}
     </div>
 
     <div class="sheet-box ${{gulfBoxCls}}">
@@ -2014,7 +2684,7 @@ function openModal(card, runTs) {{
       ${{segHtml}}
     </div>
 
-    <div class="sheet-box ${{card.has_shuttle ? "warn" : ""}}">
+    <div class="sheet-box ${{(card.has_shuttle || card.b_acc === "across_road" || card.b_acc === "underpass") ? "warn" : ""}}">
       <div class="box-label">Пляж (${{card.beach_distance_m ? card.beach_distance_m + " м" : "1-я линия"}})</div>
       <div><b>${{esc(card.beach_label || card.beach_badge)}}</b></div>
       ${{card.beach_quote ? `<div style="font-size:11px;color:#cbd5e1;font-style:italic">«${{esc(card.beach_quote)}}»</div>` : ""}}

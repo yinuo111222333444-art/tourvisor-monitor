@@ -60,7 +60,14 @@ def estimate_beach_distance_m(resort, lat, lon, pos_desc="", hotel_name="", high
             "автобус до пляж", "scheduled shuttle",
         )
     )
-    is_beachfront = any(
+    across_road = any(
+        kw in blob
+        for kw in (
+            "через дорогу", "across the road", "across from the beach",
+            "подземный переход", "underpass", "tunnel to beach",
+        )
+    )
+    is_beachfront = (not has_shuttle and not across_road) and any(
         kw in blob
         for kw in (
             "beachfront", "on the beach", "private beach", "первая линия",
@@ -74,10 +81,11 @@ def estimate_beach_distance_m(resort, lat, lon, pos_desc="", hotel_name="", high
         try:
             fl, fn = float(lat), float(lon)
             min_km = min(haversine_km(fl, fn, bp[0], bp[1]) for bp in pts)
-            # Небольшая поправка на кривизну берега (между контрольными точками)
+            # Небольшая поправка на кривизну берега (только если реально близко <= 260 м,
+            # иначе не даём маркетинговому «beachfront» маскировать отели в 500–800 м от моря!)
             dist_m = int(round(min_km * 1000))
-            if is_beachfront and dist_m > 120:
-                dist_m = min(dist_m, 150)
+            if is_beachfront and 120 < dist_m <= 260:
+                dist_m = 150
         except Exception:
             dist_m = None
 
@@ -91,7 +99,9 @@ def estimate_beach_distance_m(resort, lat, lon, pos_desc="", hotel_name="", high
     elif highlights:
         quote = highlights[:140]
 
-    if is_beachfront or dist_m <= 150:
+    if across_road:
+        label = f"Пляж через дорогу (~{dist_m} м)"
+    elif (is_beachfront and dist_m <= 260) or dist_m <= 150:
         label = f"1-я линия (~{dist_m} м до пляжа)"
     elif dist_m <= 500:
         label = f"Пешком до пляжа (~{dist_m} м)"

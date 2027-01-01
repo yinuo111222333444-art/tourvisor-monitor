@@ -342,7 +342,8 @@ M_IN_BEACH_RE = re.compile(
 )
 LINE2_RE = re.compile(
     r"(?:2-?я\s+(?:береговая\s+)?линия|3-?я\s+(?:береговая\s+)?линия|"
-    r"вторая\s+линия|третья\s+линия|через\s+дорогу)",
+    r"вторая\s+линия|третья\s+линия|через\s+дорогу|across\s+the\s+road|"
+    r"подземн\w*\s+переход|тоннел\w*|туннел\w*|underpass)",
     re.I,
 )
 
@@ -418,18 +419,22 @@ def analyze_beach(sea_m, beach_text, hotel_desc, placement_text, short_desc, max
             badge = "⚠️ Автобус"
             label = f"⚠️ Автобус до пляжа ({eff_m} м)" if eff_m else "⚠️ Автобус до пляжа"
             q_re = re.compile(r"автобус|шаттл|shuttle|трансфер|км|езды", re.I)
+            acc_type = "shuttle"
         elif has_shuttle_kw:
             badge = "🚌 Шаттл"
             label = f"🚌 Шаттл до пляжа ({eff_m} м)" if eff_m else "🚌 Шаттл до пляжа"
             q_re = SHUTTLE_BEACH_RE
+            acc_type = "shuttle"
         else:
             km_str = f"{eff_m / 1000:.1f}км".replace(".0", "")
             badge = f"⚠️ {km_str}"
             label = f"⚠️ Удалённый пляж ({km_str})"
             q_re = re.compile(r"км|м\b|пляж|мор", re.I)
+            acc_type = "distant"
         quote = _extract_quote([beach_clean, short_clean, desc_clean, place_clean], q_re)
         return {
             "beach_status": "shuttle",
+            "beach_access_type": acc_type,
             "has_shuttle": True,
             "beach_badge": badge,
             "beach_label": label,
@@ -439,12 +444,24 @@ def analyze_beach(sea_m, beach_text, hotel_desc, placement_text, short_desc, max
 
     if line2_match:
         kw = line2_match.group(0).lower()
-        tag = "через дор." if "дорог" in kw else ("3-я л." if "3" in kw or "трет" in kw else "2-я л.")
+        if any(w in kw for w in ("подзем", "тоннел", "туннел", "underpass")):
+            tag = "подз.пер."
+            acc_type = "underpass"
+        elif "дорог" in kw or "road" in kw:
+            tag = "через дор."
+            acc_type = "across_road"
+        elif "3" in kw or "трет" in kw:
+            tag = "3-я л."
+            acc_type = "line2"
+        else:
+            tag = "2-я л."
+            acc_type = "line2"
         dist_s = f"{eff_m}м" if eff_m else ""
         badge = f"🏖️ {dist_s}·{tag}" if dist_s else f"🏖️ {tag}"
         quote = _extract_quote([beach_clean, short_clean, desc_clean], LINE2_RE)
         return {
             "beach_status": "line2",
+            "beach_access_type": acc_type,
             "has_shuttle": False,
             "beach_badge": badge,
             "beach_label": f"Пляж: {dist_s} ({tag})" if dist_s else f"Пляж ({tag})",
@@ -453,9 +470,11 @@ def analyze_beach(sea_m, beach_text, hotel_desc, placement_text, short_desc, max
         }
 
     dist_s = f"{eff_m}м" if eff_m else "1-я л."
+    acc_type = "direct_sand" if (eff_m == 0 or eff_m <= 150) else "walk"
     quote = _extract_quote([beach_clean, short_clean])
     return {
         "beach_status": "ok",
+        "beach_access_type": acc_type,
         "has_shuttle": False,
         "beach_badge": f"🏖️ {dist_s}",
         "beach_label": f"Пляж в {eff_m} м" if eff_m else "Первая линия / пляжный отель",
