@@ -909,11 +909,15 @@ def _collect_resort_hotels(resort_name, airport_iata, checkin_iso, checkout_iso,
 
 
 def collect_hotels_and_combos(settings, flights_by_country):
-    """Собирает отели Trip.com (синхронизированные по датам с рейсами) и формирует Топ-3 combo / flights / hotels."""
+    """Собирает отели Trip.com (синхронизированные по датам с рейсами) и формирует группы:
+    5 самых выгодных городов вылета × по 3 лучших варианта в каждом (combo и flights),
+    а для hotels — до 5 курортов × по 3 лучших отеля.
+    """
     countries = settings.get("countries") or C.COUNTRIES_ORDER
     cf_map = settings.get("country_filters") or {}
     max_road_km = float(settings.get("max_airport_road_km", 400) or 400)
-    top_n = int(settings.get("top_n", 3) or 3)
+    top_cities = max(1, int(settings.get("top_cities_per_country", 5) or 5))
+    top_per_city = max(1, int(settings.get("top_per_city", settings.get("top_n", 3)) or 3))
 
     d_from = C.parse_ddmmyyyy(settings["date_from"])
     n_from = int(settings["nights_from"])
@@ -923,7 +927,7 @@ def collect_hotels_and_combos(settings, flights_by_country):
 
     # Формируем список задач на сбор отелей Trip.com:
     # для каждого активного аэропорта и каждого доступного курорта (<= max_road_km)
-    # берём точные даты (checkin, checkout) от лучшего рейса в этот аэропорт (до 2 разных пар дат)
+    # берём точные даты (checkin, checkout) от лучших рейсов в этот аэропорт (до 2 разных пар дат)
     hotel_tasks = []
     seen_task = set()
 
@@ -976,6 +980,10 @@ def collect_hotels_and_combos(settings, flights_by_country):
             except Exception as e:
                 print(f"  [Trip.com] Ошибка {res} ({ap} {ci}..{co}): {e}")
 
+    a1, ages1 = C.parse_family_spec(settings.get("family_1room", "2:7,13,15"))
+    r1_a, r1_ages = C.parse_family_spec(settings.get("family_room1", "1:7,13"))
+    r2_a, r2_ages = C.parse_family_spec(settings.get("family_room2", "1:15"))
+
     # Собираем итоговую структуру по каждой стране: combo, flights, hotels
     countries_out = {}
     for cn in countries:
@@ -983,147 +991,184 @@ def collect_hotels_and_combos(settings, flights_by_country):
         all_hotels = hotels_by_country.get(cn) or []
         print(f"  [Trip.com] {cn}: прошло фильтры {len(all_hotels)} отельных предложений")
 
-        # 1) Топ-N Авиа отдельно (уникальные по маршруту и датам)
-        top_flights = []
-        seen_fl = set()
+        # Группируем все найденные рейсы по городу вылета
+        flights_by_city = {}
         for f in sorted(all_flights, key=lambda x: (x["flight_price_rub"], x["stops"])):
-            fk = (f["origin_iata"], f["arrival_airport"], f["depart_date"], f["return_date"])
-            if fk in seen_fl:
-                continue
-            seen_fl.add(fk)
-            f_copy = dict(f)
-            f_copy["rank"] = len(top_flights) + 1
-            f_copy["record_type"] = "flight"
-            top_flights.append(f_copy)
-            if len(top_flights) >= top_n:
-                break
+            flights_by_city.setdefault(f["departure_city"], []).append(f)
 
-        # 2) Топ-N Отели отдельно (уникальные по hotel_id)
-        top_hotels = []
-        seen_ht = set()
+        # 1) Авиа отдельно: 5 самых выгодных городов × по 3 лучших рейса в каждом
+        city_flight_groups = []
+        for city_name, c_flights in flights_by_city.items():
+            picked = []
+            seen_fl = set()
+            for f in c_flights:
+                fk = (f["origin_iata"], f["arrival_airport"], f["depart_date"], f["return_date"])
+                if fk in seen_fl:
+                    continue
+                seen_fl.add(fk)
+                picked.append(dict(f))
+                if len(picked) >= top_per_city:
+                    break
+            if picked:
+                city_flight_groups.append((picked[0]["flight_price_rub"], city_name, picked))
+        city_flight_groups.sort(key=lambda x: x[0])
+
+        top_flights = []
+        for c_idx, (_, _, picked) in enumerate(city_flight_groups[:top_cities], start=1):
+            for r_idx, f_copy in enumerate(picked, start=1):
+                f_copy["city_rank"] = c_idx
+                f_copy["rank_in_city"] = r_idx
+                f_copy["rank"] = len(top_flights) + 1
+                f_copy["record_type"] = "flight"
+                top_flights.append(f_copy)
+
+        # 2) Отели отдельно: до 5 самых выгодных курортов × по 3 лучших отеля в каждом
+        hotels_by_resort = {}
         for h in sorted(all_hotels, key=lambda x: x["hotel_price_rub"]):
-            if h["hotel_id"] in seen_ht:
-                continue
-            seen_ht.add(h["hotel_id"])
-            h_copy = dict(h)
-            h_copy["rank"] = len(top_hotels) + 1
-            h_copy["record_type"] = "hotel"
-            top_hotels.append(h_copy)
-            if len(top_hotels) >= top_n:
-                break
+            hotels_by_resort.setdefault(h["resort"], []).append(h)
 
-        # 3) Сборка Топ-N Сборных вариантов (Авиа + Отель)
-        # Индексируем отели по (arrival_airport, checkin_date, checkout_date) и по arrival_airport
+        resort_hotel_groups = []
+        for res_name, r_hotels in hotels_by_resort.items():
+            picked_h = []
+            seen_ht = set()
+            for h in r_hotels:
+                if h["hotel_id"] in seen_ht:
+                    continue
+                seen_ht.add(h["hotel_id"])
+                picked_h.append(dict(h))
+                if len(picked_h) >= top_per_city:
+                    break
+            if picked_h:
+                resort_hotel_groups.append((picked_h[0]["hotel_price_rub"], res_name, picked_h))
+        resort_hotel_groups.sort(key=lambda x: x[0])
+
+        top_hotels = []
+        for g_idx, (_, _, picked_h) in enumerate(resort_hotel_groups[:top_cities], start=1):
+            for r_idx, h_copy in enumerate(picked_h, start=1):
+                h_copy["city_rank"] = g_idx
+                h_copy["rank_in_city"] = r_idx
+                h_copy["rank"] = len(top_hotels) + 1
+                h_copy["record_type"] = "hotel"
+                top_hotels.append(h_copy)
+
+        # 3) Сборка Сборных вариантов (Авиа + Отель): 5 самых выгодных городов × по 3 лучших комбо в каждом
         hotels_exact = {}
         hotels_by_ap = {}
         for h in all_hotels:
             hotels_exact.setdefault((h["arrival_airport"], h["checkin_date"], h["checkout_date"]), []).append(h)
             hotels_by_ap.setdefault(h["arrival_airport"], []).append(h)
 
-        combo_pool = []
-        # Берём до 40 лучших рейсов страны для сборки с отелями
-        for f in all_flights[:40]:
-            ap = f["arrival_airport"]
-            exact_list = hotels_exact.get((ap, f["checkin_date"], f["checkout_date"])) or []
-            matched_hotels = exact_list[:15]
-            dates_exact = True
+        city_combo_groups = []
+        for city_name, c_flights in flights_by_city.items():
+            city_pool = []
+            # Берём до 12 лучших рейсов этого города (чтобы каждый город честно участвовал в отборе)
+            for f in c_flights[:12]:
+                ap = f["arrival_airport"]
+                exact_list = hotels_exact.get((ap, f["checkin_date"], f["checkout_date"])) or []
+                matched_hotels = exact_list[:15]
+                dates_exact = True
 
-            # Если для конкретных дат этого рейса отель не запрашивался напрямую, масштабируем ближайший замер того же аэропорта
-            if not matched_hotels:
-                fallback_list = hotels_by_ap.get(ap) or []
-                matched_hotels = sorted(fallback_list, key=lambda x: x["hotel_price_rub"])[:8]
-                dates_exact = False
+                if not matched_hotels:
+                    fallback_list = hotels_by_ap.get(ap) or []
+                    matched_hotels = sorted(fallback_list, key=lambda x: x["hotel_price_rub"])[:8]
+                    dates_exact = False
 
-            for h in matched_hotels:
-                h_price = h["hotel_price_rub"]
-                if not dates_exact and h["nights"] > 0 and h["nights"] != f["nights"]:
-                    h_price = int(round(h["hotel_price_rub"] * (f["nights"] / h["nights"])))
-                total = f["flight_price_rub"] + h_price
+                for h in matched_hotels:
+                    h_price = h["hotel_price_rub"]
+                    if not dates_exact and h["nights"] > 0 and h["nights"] != f["nights"]:
+                        h_price = int(round(h["hotel_price_rub"] * (f["nights"] / h["nights"])))
+                    total = f["flight_price_rub"] + h_price
 
-                # Актуальные ссылки Trip.com именно на даты этого рейса
-                a1, ages1 = C.parse_family_spec(settings.get("family_1room", "2:7,13,15"))
-                r1_a, r1_ages = C.parse_family_spec(settings.get("family_room1", "1:7,13"))
-                r2_a, r2_ages = C.parse_family_spec(settings.get("family_room2", "1:15"))
-                wb = h["meal_type"] != "RO"
-                if h["rooms_config"] == "2 номера":
-                    u1 = build_trip_hotel_url(h["hotel_id"], h["trip_city_id"], f["checkin_date"], f["checkout_date"], r1_a, r1_ages, 1, wb)
-                    u2 = build_trip_hotel_url(h["hotel_id"], h["trip_city_id"], f["checkin_date"], f["checkout_date"], r2_a, r2_ages, 1, wb)
-                else:
-                    u1 = build_trip_hotel_url(h["hotel_id"], h["trip_city_id"], f["checkin_date"], f["checkout_date"], a1, ages1, 1, wb)
-                    u2 = ""
+                    wb = h["meal_type"] != "RO"
+                    if h["rooms_config"] == "2 номера":
+                        u1 = build_trip_hotel_url(h["hotel_id"], h["trip_city_id"], f["checkin_date"], f["checkout_date"], r1_a, r1_ages, 1, wb)
+                        u2 = build_trip_hotel_url(h["hotel_id"], h["trip_city_id"], f["checkin_date"], f["checkout_date"], r2_a, r2_ages, 1, wb)
+                    else:
+                        u1 = build_trip_hotel_url(h["hotel_id"], h["trip_city_id"], f["checkin_date"], f["checkout_date"], a1, ages1, 1, wb)
+                        u2 = ""
 
-                combo_pool.append({
-                    "record_type": "combo",
-                    "country": cn,
-                    "departure_city": f["departure_city"],
-                    "origin_iata": f["origin_iata"],
-                    "arrival_airport": ap,
-                    "arrival_airport_name": f["arrival_airport_name"],
-                    "resort": h["resort"],
-                    "depart_date": f["depart_date"],
-                    "return_date": f["return_date"],
-                    "checkin_date": f["checkin_date"],
-                    "checkout_date": f["checkout_date"],
-                    "nights": f["nights"],
-                    "rooms_config": h["rooms_config"],
-                    "total_price_rub": total,
-                    "flight_price_rub": f["flight_price_rub"],
-                    "hotel_price_rub": h_price,
-                    "price_1adult_rub": f["price_1adult_rub"],
-                    "price_breakdown": f"Авиа {fmt_rub(f['flight_price_rub'])} + Отель {fmt_rub(h_price)} = {fmt_rub(total)}",
-                    "flight_breakdown": f["flight_breakdown"],
-                    "hotel_breakdown": h["hotel_breakdown"],
-                    "dates_exact": dates_exact,
-                    "stops": f["stops"],
-                    "total_transfers": f["total_transfers"],
-                    "airlines": f["airlines"],
-                    "baggage": f["baggage"],
-                    "segments": f["segments"],
-                    "hotel_id": h["hotel_id"],
-                    "hotel_name": h["hotel_name"],
-                    "hotel_stars": h["hotel_stars"],
-                    "hotel_rating": h["hotel_rating"],
-                    "is_new_hotel": h["is_new_hotel"],
-                    "reviews_text": h["reviews_text"],
-                    "room_name": h["room_name"],
-                    "meal_type": h["meal_type"],
-                    "beach_distance_m": h["beach_distance_m"],
-                    "has_shuttle": h["has_shuttle"],
-                    "beach_label": h["beach_label"],
-                    "beach_quote": h["beach_quote"],
-                    "road_km": h["road_km"],
-                    "road_hours": h["road_hours"],
-                    "road_source": h["road_source"],
-                    "aviasales_url": f["aviasales_url"],
-                    "trip_url_room1": u1,
-                    "trip_url_room2": u2,
-                    "maps_url": h["maps_url"],
-                })
+                    city_pool.append({
+                        "record_type": "combo",
+                        "country": cn,
+                        "departure_city": f["departure_city"],
+                        "origin_iata": f["origin_iata"],
+                        "arrival_airport": ap,
+                        "arrival_airport_name": f["arrival_airport_name"],
+                        "resort": h["resort"],
+                        "depart_date": f["depart_date"],
+                        "return_date": f["return_date"],
+                        "checkin_date": f["checkin_date"],
+                        "checkout_date": f["checkout_date"],
+                        "nights": f["nights"],
+                        "rooms_config": h["rooms_config"],
+                        "total_price_rub": total,
+                        "flight_price_rub": f["flight_price_rub"],
+                        "hotel_price_rub": h_price,
+                        "price_1adult_rub": f["price_1adult_rub"],
+                        "price_breakdown": f"Авиа {fmt_rub(f['flight_price_rub'])} + Отель {fmt_rub(h_price)} = {fmt_rub(total)}",
+                        "flight_breakdown": f["flight_breakdown"],
+                        "hotel_breakdown": h["hotel_breakdown"],
+                        "dates_exact": dates_exact,
+                        "stops": f["stops"],
+                        "total_transfers": f["total_transfers"],
+                        "airlines": f["airlines"],
+                        "baggage": f["baggage"],
+                        "segments": f["segments"],
+                        "hotel_id": h["hotel_id"],
+                        "hotel_name": h["hotel_name"],
+                        "hotel_stars": h["hotel_stars"],
+                        "hotel_rating": h["hotel_rating"],
+                        "is_new_hotel": h["is_new_hotel"],
+                        "reviews_text": h["reviews_text"],
+                        "room_name": h["room_name"],
+                        "meal_type": h["meal_type"],
+                        "beach_distance_m": h["beach_distance_m"],
+                        "has_shuttle": h["has_shuttle"],
+                        "beach_label": h["beach_label"],
+                        "beach_quote": h["beach_quote"],
+                        "road_km": h["road_km"],
+                        "road_hours": h["road_hours"],
+                        "road_source": h["road_source"],
+                        "aviasales_url": f["aviasales_url"],
+                        "trip_url_room1": u1,
+                        "trip_url_room2": u2,
+                        "maps_url": h["maps_url"],
+                    })
 
-        combo_pool.sort(key=lambda x: (x["total_price_rub"], not x["dates_exact"], x["stops"]))
-        top_combos = []
-        seen_cb = set()
-        for c in combo_pool:
-            # Разнообразие по отелям (и если отелей мало — по паре отель+город)
-            ck = c["hotel_id"]
-            if ck in seen_cb:
+            if not city_pool:
                 continue
-            seen_cb.add(ck)
-            c["rank"] = len(top_combos) + 1
-            top_combos.append(c)
-            if len(top_combos) >= top_n:
-                break
-        if len(top_combos) < top_n:
-            seen_cb2 = {(c["hotel_id"], c["origin_iata"], c["depart_date"]) for c in top_combos}
-            for c in combo_pool:
-                ck2 = (c["hotel_id"], c["origin_iata"], c["depart_date"])
-                if ck2 in seen_cb2:
+
+            city_pool.sort(key=lambda x: (x["total_price_rub"], not x["dates_exact"], x["stops"]))
+            picked_cb = []
+            seen_cb = set()
+            for c in city_pool:
+                if c["hotel_id"] in seen_cb:
                     continue
-                seen_cb2.add(ck2)
+                seen_cb.add(c["hotel_id"])
+                picked_cb.append(c)
+                if len(picked_cb) >= top_per_city:
+                    break
+            if len(picked_cb) < top_per_city:
+                seen_cb2 = {(c["hotel_id"], c["depart_date"]) for c in picked_cb}
+                for c in city_pool:
+                    ck2 = (c["hotel_id"], c["depart_date"])
+                    if ck2 in seen_cb2:
+                        continue
+                    seen_cb2.add(ck2)
+                    picked_cb.append(c)
+                    if len(picked_cb) >= top_per_city:
+                        break
+            if picked_cb:
+                city_combo_groups.append((picked_cb[0]["total_price_rub"], city_name, picked_cb))
+
+        city_combo_groups.sort(key=lambda x: x[0])
+        top_combos = []
+        for c_idx, (_, _, picked_cb) in enumerate(city_combo_groups[:top_cities], start=1):
+            for r_idx, c in enumerate(picked_cb, start=1):
+                c["city_rank"] = c_idx
+                c["rank_in_city"] = r_idx
                 c["rank"] = len(top_combos) + 1
                 top_combos.append(c)
-                if len(top_combos) >= top_n:
-                    break
 
         countries_out[cn] = {
             "combo": top_combos,

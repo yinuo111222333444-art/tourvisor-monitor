@@ -1826,59 +1826,102 @@ function renderTablesView() {{
 
   const q = (document.getElementById("tblSearch").value || "").trim().toLowerCase();
   const sortBy = document.getElementById("tblSort").value;
-  const rows = [];
+  const groupsMap = new Map();
 
   (APP.runs || []).forEach((r, rIdx) => {{
     const items = getBucket(r, state.tableCountry, mode);
     items.forEach((it) => {{
-      const p = itemPrice(it, mode);
+      const p = itemPrice(it, mode) || 0;
       const hay = [
         it.departure_city, it.origin_iata, it.arrival_airport, it.resort,
         it.hotel_name, it.airlines, it.meal_type, it.rooms_config, r.timestamp_msk
       ].join(" ").toLowerCase();
       if (q && !hay.includes(q)) return;
-      rows.push({{ ts: r.timestamp_msk, rIdx, price: p || 0, item: it }});
+
+      const isHotel = mode === "hotels";
+      const gLabel = isHotel
+        ? (it.resort || state.tableCountry)
+        : (it.departure_city || it.origin_iata || "Вылет");
+      const gCode = isHotel ? (it.arrival_airport || "") : (it.origin_iata || "");
+      const gKey = `${{rIdx}}||${{gLabel}}`;
+
+      if (!groupsMap.has(gKey)) {{
+        groupsMap.set(gKey, {{
+          rIdx,
+          ts: r.timestamp_msk,
+          label: gLabel,
+          code: gCode,
+          isHotel,
+          minPrice: p,
+          rows: [],
+        }});
+      }}
+      const grp = groupsMap.get(gKey);
+      if (p > 0 && (grp.minPrice === 0 || p < grp.minPrice)) grp.minPrice = p;
+      grp.rows.push({{ ts: r.timestamp_msk, rIdx, price: p, item: it }});
     }});
   }});
 
+  const groups = Array.from(groupsMap.values());
+  groups.forEach((g) => g.rows.sort((a, b) => a.price - b.price));
   if (sortBy === "cheap") {{
-    rows.sort((a, b) => a.price - b.price);
+    groups.sort((a, b) => (a.minPrice - b.minPrice) || (b.rIdx - a.rIdx));
   }} else {{
-    rows.sort((a, b) => (b.rIdx - a.rIdx) || (a.price - b.price));
+    groups.sort((a, b) => (b.rIdx - a.rIdx) || (a.minPrice - b.minPrice));
   }}
 
   const tbody = document.getElementById("tblBody");
   tbody.innerHTML = "";
-  if (!rows.length) {{
+  if (!groups.length) {{
     tbody.innerHTML = `<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:16px">Нет записей для «${{esc(state.tableCountry)}}» (${{esc(activeModeLabel())}})</td></tr>`;
     return;
   }}
 
-  rows.forEach((row) => {{
-    const it = row.item;
-    const tr = document.createElement("tr");
-    let main = "", sub = "";
-    if (mode === "flights") {{
-      const st = it.stops === 0 ? "Прямой" : `${{it.stops}} перес.`;
-      main = `${{it.departure_city}} (${{it.origin_iata}}) → ${{it.arrival_airport}}`;
-      sub = `${{shortIsoDate(it.depart_date)}}–${{shortIsoDate(it.return_date)}} · ${{it.nights}}н · ${{st}} · ${{it.airlines || "Aviasales"}}`;
-    }} else if (mode === "hotels") {{
-      const rt = it.is_new_hotel ? "новый" : (it.hotel_rating > 0 ? `★${{Number(it.hotel_rating).toFixed(1)}}` : "");
-      main = `${{it.hotel_name}} ${{it.hotel_stars ? it.hotel_stars + "★" : ""}}`;
-      sub = `${{it.resort}} · ${{it.rooms_config}} · ${{it.meal_type}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км ${{rt}}`;
-    }} else {{
-      const fls = it.stops === 0 ? "прям" : `${{it.stops}}п`;
-      main = `${{it.hotel_name}} ${{it.hotel_stars ? it.hotel_stars + "★" : ""}}`;
-      sub = `${{it.origin_iata}}→${{it.arrival_airport}} (${{fls}}) · ${{it.resort}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км · Авиа ${{fmtK(it.flight_price_rub)}} + Отель ${{fmtK(it.hotel_price_rub)}}`;
-    }}
+  const runGroupCounters = {{}};
+  groups.forEach((grp) => {{
+    runGroupCounters[grp.rIdx] = (runGroupCounters[grp.rIdx] || 0) + 1;
+    const gNum = runGroupCounters[grp.rIdx];
 
-    tr.innerHTML = `
-      <td class="t-sub" style="white-space:nowrap">${{esc(shortTs(row.ts))}}</td>
-      <td><div class="t-main">${{esc(main)}}</div><div class="t-sub">${{esc(sub)}}</div></td>
-      <td class="t-price" style="text-align:right">${{fmtRub(row.price)}}</td>
-    `;
-    tr.onclick = () => openModal(it, mode, row.ts);
-    tbody.appendChild(tr);
+    const gTr = document.createElement("tr");
+    gTr.className = "t-group";
+    const ico = grp.isHotel ? "🏨" : "✈️";
+    const codePart = grp.code ? (grp.isHotel ? ` (от ${{grp.code}})` : ` (${{grp.code}})`) : "";
+    const titleCls = grp.isHotel ? "t-group-title hotel" : "t-group-title";
+    gTr.innerHTML = `
+      <td colspan="3">
+        <div class="t-group-flex">
+          <span class="${{titleCls}}">${{gNum}}. ${{ico}} ${{esc(grp.label)}}${{esc(codePart)}}</span>
+          <span class="t-group-meta">от ${{fmtRub(grp.minPrice)}} · ${{grp.rows.length}} шт.</span>
+        </div>
+      </td>`;
+    tbody.appendChild(gTr);
+
+    grp.rows.forEach((row) => {{
+      const it = row.item;
+      const tr = document.createElement("tr");
+      let main = "", sub = "";
+      if (mode === "flights") {{
+        const st = it.stops === 0 ? "Прямой" : `${{it.stops}} перес.`;
+        main = `${{it.departure_city}} (${{it.origin_iata}}) → ${{it.arrival_airport}}`;
+        sub = `${{shortIsoDate(it.depart_date)}}–${{shortIsoDate(it.return_date)}} · ${{it.nights}}н · ${{st}} · ${{it.airlines || "Aviasales"}}`;
+      }} else if (mode === "hotels") {{
+        const rt = it.is_new_hotel ? "новый" : (it.hotel_rating > 0 ? `★${{Number(it.hotel_rating).toFixed(1)}}` : "");
+        main = `${{it.hotel_name}} ${{it.hotel_stars ? it.hotel_stars + "★" : ""}}`;
+        sub = `${{it.resort}} · ${{it.rooms_config}} · ${{it.meal_type}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км ${{rt}}`;
+      }} else {{
+        const fls = it.stops === 0 ? "прям" : `${{it.stops}}п`;
+        main = `${{it.hotel_name}} ${{it.hotel_stars ? it.hotel_stars + "★" : ""}}`;
+        sub = `${{it.origin_iata}}→${{it.arrival_airport}} (${{fls}}) · ${{it.resort}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км · Авиа ${{fmtK(it.flight_price_rub)}} + Отель ${{fmtK(it.hotel_price_rub)}}`;
+      }}
+
+      tr.innerHTML = `
+        <td class="t-sub" style="white-space:nowrap">${{esc(shortTs(row.ts))}}</td>
+        <td><div class="t-main">${{esc(main)}}</div><div class="t-sub">${{esc(sub)}}</div></td>
+        <td class="t-price" style="text-align:right">${{fmtRub(row.price)}}</td>
+      `;
+      tr.onclick = () => openModal(it, mode, row.ts);
+      tbody.appendChild(tr);
+    }});
   }});
 }}
 document.getElementById("tblSearch").addEventListener("input", renderTablesView);

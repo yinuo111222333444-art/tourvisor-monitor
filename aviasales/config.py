@@ -475,6 +475,8 @@ DEFAULT_SETTINGS = {
     "max_layover_hours": 8.0,
     "check_baggage": True,
     "top_n": 3,
+    "top_cities_per_country": 5,
+    "top_per_city": 3,
     "max_workers": 6,
     "request_delay_sec": 0.35,
 }
