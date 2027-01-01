@@ -724,6 +724,21 @@ html, body {{
   border-bottom: 1px solid rgba(148, 163, 184, 0.1);
   vertical-align: middle;
 }}
+.hist-table tr.t-group td {{
+  background: rgba(56, 189, 248, 0.08);
+  border-top: 1px solid rgba(56, 189, 248, 0.22);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+  padding: 5px 7px;
+  cursor: default;
+}}
+.t-group-flex {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}}
+.t-group-title {{ font-size: 11px; font-weight: 800; color: #7dd3fc; }}
+.t-group-meta {{ font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }}
 .hist-table tr {{ cursor: pointer; }}
 .hist-table tbody tr:active {{ background: rgba(56, 189, 248, 0.12); }}
 .t-date {{ font-variant-numeric: tabular-nums; color: var(--muted); font-size: 10.5px; white-space: nowrap; }}
@@ -1383,6 +1398,7 @@ function renderHotels(run) {{
       ? `<span class="hstars">${{esc(starsStr)}} ${{Number(card.hotel_rating).toFixed(1)}}</span>`
       : `<span class="hstars">${{esc(starsStr)}}</span><span class="hnew">новый</span>`;
     const beachWarn = card.has_shuttle ? " warn" : "";
+    const noBagHtml = card.baggage_included === false ? `<span class="htag warn">🎒без баг.</span>` : "";
     row.innerHTML = `
       <div class="hrow-body">
         <div class="hrow-l1">
@@ -1398,6 +1414,7 @@ function renderHotels(run) {{
           <span class="hmeal">${{esc(card.meal_type)}}</span>
           <span class="htag">${{esc(card.flight_badge || "✈️—")}}</span>
           <span class="htag${{beachWarn}}">${{esc(card.beach_badge || "")}}</span>
+          ${{noBagHtml}}
         </div>
       </div>
       <div class="hopen">↗</div>`;
@@ -1530,43 +1547,74 @@ function renderTableView() {{
   renderTableTabs();
   const q = (document.getElementById("tblSearch").value || "").trim().toLowerCase();
   const sortMode = document.getElementById("tblSort").value;
-  const rows = [];
-  APP.runs.forEach((run) => {{
-    const cards = (run.countries && run.countries[tblCountry]) || [];
-    cards.forEach((card) => {{
+  const groupsMap = new Map();
+
+  APP.runs.forEach((run, rIdx) => {{
+    const tblCards = (run.table_offers && run.table_offers[tblCountry] && run.table_offers[tblCountry].length)
+      ? run.table_offers[tblCountry]
+      : ((run.countries && run.countries[tblCountry]) || []);
+    tblCards.forEach((card) => {{
       if (q) {{
         const hay = `${{card.hotel_name}} ${{card.resort}} ${{card.departure_city}} ${{card.tour_operator}}`.toLowerCase();
         if (!hay.includes(q)) return;
       }}
-      rows.push({{ ts: run.timestamp_msk, usd: run.usd_rub, card }});
+      const city = card.departure_city || "Вылет";
+      const gKey = `${{rIdx}}||${{city}}`;
+      const p = card.total_price_rub || 0;
+      if (!groupsMap.has(gKey)) {{
+        groupsMap.set(gKey, {{ rIdx, ts: run.timestamp_msk, city, minPrice: p, rows: [] }});
+      }}
+      const grp = groupsMap.get(gKey);
+      if (p > 0 && (grp.minPrice === 0 || p < grp.minPrice)) grp.minPrice = p;
+      grp.rows.push({{ ts: run.timestamp_msk, card }});
     }});
   }});
 
+  const groups = Array.from(groupsMap.values());
+  groups.forEach((g) => g.rows.sort((a, b) => (a.card.total_price_rub || 0) - (b.card.total_price_rub || 0)));
+
   if (sortMode === "price_asc") {{
-    rows.sort((a, b) => (a.card.total_price_rub || 0) - (b.card.total_price_rub || 0));
+    groups.sort((a, b) => (a.minPrice - b.minPrice) || (b.rIdx - a.rIdx));
   }} else {{
-    rows.sort((a, b) => (b.ts || "").localeCompare(a.ts || "") || (a.card.rank || 0) - (b.card.rank || 0));
+    groups.sort((a, b) => (b.rIdx - a.rIdx) || (a.minPrice - b.minPrice));
   }}
 
   const tbody = document.getElementById("tblBody");
   tbody.innerHTML = "";
-  if (!rows.length) {{
+  if (!groups.length) {{
     tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">Замеров пока нет</td></tr>`;
     return;
   }}
 
-  rows.forEach(({{ ts, card }}) => {{
-    const tr = document.createElement("tr");
-    const ratStr = card.hotel_rating > 0 ? `${{Number(card.hotel_rating).toFixed(1)}}` : "новый";
-    const stars = card.hotel_stars ? `${{card.hotel_stars}}★` : "";
-    const dist = card.beach_distance_m ? `${{card.beach_distance_m}}м` : "1л";
-    tr.innerHTML = `
-      <td class="t-date">${{esc(shortTs(ts))}}<span class="t-sub">#${{card.rank}} · ${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н</span></td>
-      <td class="t-price">${{fmtK(card.total_price_rub)}}<span class="t-sub">${{esc(shortCity(card.departure_city))}} · ${{esc(card.rooms_short || "")}}</span></td>
-      <td><div class="t-hotel">${{esc(card.hotel_name)}}</div><span class="t-sub">${{esc(stars)}} ${{esc(ratStr)}} · ${{esc(card.meal_type)}} · 🏖️${{esc(dist)}}</span></td>
-      <td style="white-space:nowrap;font-size:10.5px;">${{esc(card.flight_badge || "—")}}<span class="t-sub">${{esc(card.tour_operator || "")}}</span></td>`;
-    tr.onclick = () => openModal(card, ts);
-    tbody.appendChild(tr);
+  const runCounters = {{}};
+  groups.forEach((grp) => {{
+    runCounters[grp.rIdx] = (runCounters[grp.rIdx] || 0) + 1;
+    const gNum = runCounters[grp.rIdx];
+    const gTr = document.createElement("tr");
+    gTr.className = "t-group";
+    gTr.innerHTML = `
+      <td colspan="4">
+        <div class="t-group-flex">
+          <span class="t-group-title">${{gNum}}. ✈️ ${{esc(grp.city)}} · ${{esc(shortTs(grp.ts))}}</span>
+          <span class="t-group-meta">от ${{fmtRub(grp.minPrice)}} · ${{grp.rows.length}} шт.</span>
+        </div>
+      </td>`;
+    tbody.appendChild(gTr);
+
+    grp.rows.forEach(({{ ts, card }}, idx) => {{
+      const tr = document.createElement("tr");
+      const ratStr = card.hotel_rating > 0 ? `${{Number(card.hotel_rating).toFixed(1)}}` : "новый";
+      const stars = card.hotel_stars ? `${{card.hotel_stars}}★` : "";
+      const dist = card.beach_distance_m ? `${{card.beach_distance_m}}м` : "1л";
+      const bagTag = card.baggage_included === false ? " · 🎒без баг." : "";
+      tr.innerHTML = `
+        <td class="t-date">${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н<span class="t-sub">#${{idx + 1}} · ${{esc(card.rooms_short || "")}}</span></td>
+        <td class="t-price">${{fmtK(card.total_price_rub)}}<span class="t-sub">${{esc(shortCity(card.departure_city))}}</span></td>
+        <td><div class="t-hotel">${{esc(card.hotel_name)}}</div><span class="t-sub">${{esc(stars)}} ${{esc(ratStr)}} · ${{esc(card.meal_type)}} · 🏖️${{esc(dist)}}${{bagTag}}</span></td>
+        <td style="white-space:nowrap;font-size:10.5px;">${{esc(card.flight_badge || "—")}}<span class="t-sub">${{esc(card.tour_operator || "")}}</span></td>`;
+      tr.onclick = () => openModal(card, ts);
+      tbody.appendChild(tr);
+    }});
   }});
 }}
 document.getElementById("tblSearch").addEventListener("input", renderTableView);

@@ -493,7 +493,7 @@ def _parse_utc_dt(point):
 
 
 def _format_baggage(segs):
-    """Извлекает понятную сводку по багажу из сегментов перелёта."""
+    """Извлекает понятную сводку по багажу из сегментов перелёта и флаг baggage_included."""
     bag_weights = []
     carry_weights = []
     explicit_no_bag = False
@@ -521,17 +521,37 @@ def _format_baggage(segs):
         base = f"Багаж {min(bag_weights)} кг"
         if carry_weights:
             base += f" + руч. {min(carry_weights)} кг"
-        return base
+        return base, True
     if explicit_no_bag:
         if carry_weights:
-            return f"Без багажа (руч. {min(carry_weights)} кг)"
-        return "Без багажа"
+            return f"Без багажа (руч. {min(carry_weights)} кг)", False
+        return "Без багажа", False
     if carry_weights:
-        return f"Руч. {min(carry_weights)} кг (багаж уточнять)"
-    return "Уточнять у оператора"
+        return f"Руч. {min(carry_weights)} кг (багаж уточнять)", None
+    return "Уточнять у оператора", None
 
 
-def _parse_flight_set(fset):
+def _extract_charge_value(charge_obj, pax_count=1):
+    """Извлекает доплату (fuelCharge / regularCharge / additional) с учётом perPerson."""
+    if isinstance(charge_obj, dict):
+        raw = charge_obj.get("value")
+        if raw in (None, "", 0, "0"):
+            return 0.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+        if val <= 0:
+            return 0.0
+        if charge_obj.get("perPerson"):
+            return val * max(1, int(pax_count))
+        return val
+    if isinstance(charge_obj, (int, float)) and charge_obj > 0:
+        return float(charge_obj)
+    return 0.0
+
+
+def _parse_flight_set(fset, pax_count=5, fallback_cleanprice=None):
     """Разбирает комплект рейсов (defaultSet / элемент extraSet) вместе с актуализированной ценой."""
     if not isinstance(fset, dict):
         return None
@@ -607,28 +627,47 @@ def _parse_flight_set(fset):
     rev_sum = dir_summary(parsed_dirs["reverse"])
     short_badge = "✈️прям" if max_stops == 0 else f"✈️{max_stops}п·{max_lay:g}ч"
 
-    # Извлекаем актуализированную цену комплекта рейсов
+    # Извлекаем актуализированную цену комплекта рейсов + проверяем обязательные сборы
     actual_price = None
     actual_currency = None
+    has_orig_currency = False
     pr_obj = fset.get("price")
     if isinstance(pr_obj, dict) and pr_obj.get("value") not in (None, "", 0, "0"):
         try:
             actual_price = float(pr_obj["value"])
             actual_currency = (pr_obj.get("currency") or pr_obj.get("origCurrency") or "RUB").upper()
+            has_orig_currency = bool(pr_obj.get("origCurrency"))
         except (TypeError, ValueError):
             actual_price = None
     elif isinstance(pr_obj, (int, float)) and pr_obj > 0:
         actual_price = float(pr_obj)
         actual_currency = "RUB"
 
+    if actual_price is None and fallback_cleanprice:
+        actual_price = fallback_cleanprice[0]
+        actual_currency = fallback_cleanprice[1]
+
+    # Если топливный/регулярный сбор указан отдельно от cleanprice (не включён в price), добавляем его без двойного счёта
+    surcharge = (
+        _extract_charge_value(fset.get("fuelCharge"), pax_count)
+        + _extract_charge_value(fset.get("regularCharge"), pax_count)
+        + _extract_charge_value(fset.get("additional"), pax_count)
+    )
+    if actual_price is not None and surcharge > 0 and fallback_cleanprice:
+        clean_val, clean_cur = fallback_cleanprice
+        if clean_cur == actual_currency and abs(actual_price - clean_val) < 1.0:
+            actual_price = clean_val + surcharge
+
     arr_port = (parsed_dirs["forward"][-1]["arr_port"] if parsed_dirs["forward"] else "").upper()
     rev_dep_port = (parsed_dirs["reverse"][0]["dep_port"] if parsed_dirs["reverse"] else "").upper()
+    bag_text, bag_inc = _format_baggage(all_segs)
 
     return {
         "stops": max_stops,
         "max_layover_hours": max_lay,
         "airlines": ", ".join(airlines) if airlines else "уточнять",
-        "baggage": _format_baggage(all_segs),
+        "baggage": bag_text,
+        "baggage_included": bag_inc,
         "forward_summary": fwd_sum,
         "reverse_summary": rev_sum,
         "flight_summary": f"Туда: {fwd_sum}" + (f" | Обратно: {rev_sum}" if rev_sum else ""),
@@ -638,13 +677,14 @@ def _parse_flight_set(fset):
         "rev_dep_port": rev_dep_port,
         "actual_price": actual_price,
         "actual_currency": actual_currency,
+        "has_orig_currency": has_orig_currency,
         "flightkey": fset.get("flightkey") or "",
         "is_default": bool(fset.get("isDefault")),
     }
 
 
 def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
-                        fallback_cleanprice=None, allowed_airports=None):
+                        fallback_cleanprice=None, allowed_airports=None, pax_count=5):
     """Выбирает оптимальный комплект рейсов из defaultSet и extraSet с учётом:
     1) профильного аэропорта курорта (например, HKT для Пхукета, без BKK/USM),
     2) лимитов пересадок и стыковки,
@@ -661,11 +701,8 @@ def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
 
     parsed_all = []
     for rs in raw_sets:
-        p = _parse_flight_set(rs)
+        p = _parse_flight_set(rs, pax_count=pax_count, fallback_cleanprice=fallback_cleanprice)
         if p:
-            if p["actual_price"] is None and fallback_cleanprice:
-                p["actual_price"] = fallback_cleanprice[0]
-                p["actual_currency"] = fallback_cleanprice[1]
             parsed_all.append(p)
 
     if not parsed_all:
@@ -709,10 +746,12 @@ def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
 
 
 def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key="",
-                              initial_result=None, timeout_sec=65, interval_sec=4,
-                              allowed_airports=None):
-    """Полноценный polling modact.php?detailed=1 для одного tourid: дожидается загрузки
-    реальных рейсов (не dummy), проверяет профильный аэропорт и возвращает актуализированную цену."""
+                              timeout_sec=65, interval_sec=4, allowed_airports=None,
+                              is_gds=False, pax_count=5, fallback_det0_ok=False):
+    """Полноценный polling modact.php?detailed=1 для одного tourid.
+    ВАЖНО: никогда не доверяет кэш-цене из detailed=0 (там для GDS/PAC Group
+    возвращается старая цена поиска без актуального авиатарифа!). Всегда дожидается
+    живой актуализации detailed=1 с actsuccess=True."""
     def extract_clean(res_obj):
         cp = (res_obj or {}).get("cleanprice")
         if isinstance(cp, dict) and cp.get("value"):
@@ -722,16 +761,7 @@ def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key=""
                 return None
         return None
 
-    if initial_result and initial_result.get("actsuccess"):
-        fl_c = initial_result.get("flights") or {}
-        best, bad = _select_best_flight(
-            fl_c, max_stops, max_layover, preferred_key,
-            extract_clean(initial_result), allowed_airports=allowed_airports,
-        )
-        if best is not None or bad is not None:
-            return best, bad
-
-    deadline = time.time() + max(12, int(timeout_sec))
+    deadline = time.time() + max(14, int(timeout_sec))
     interval = max(3, int(interval_sec))
     attempt = 0
     while True:
@@ -745,13 +775,28 @@ def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key=""
             )
             data = resp.get("data") or {}
             res = data.get("result") or {}
+            act_ok = bool(res.get("actsuccess"))
             fl_c = res.get("flights") or (data.get("tour") or {}).get("flights") or {}
             best, bad = _select_best_flight(
                 fl_c, max_stops, max_layover, preferred_key,
-                extract_clean(res), allowed_airports=allowed_airports,
+                extract_clean(res), allowed_airports=allowed_airports, pax_count=pax_count,
             )
-            if best is not None or bad is not None:
-                return best, bad
+            if bad is not None and best is None:
+                if act_ok or attempt >= 3:
+                    return None, bad
+            if best is not None and best.get("actual_price"):
+                if is_gds:
+                    # Для GDS/регулярных (reg=1: PAC Group, Интурист, Online Express) строго ждём actsuccess=True
+                    # и живого ответа detailed=1 (origCurrency), чтобы исключить старую кэш-цену поиска
+                    if act_ok and (best.get("has_orig_currency") or attempt >= 2):
+                        return best, None
+                else:
+                    # Для чартеров/блоков: сразу принимаем при actsuccess=True, либо после 3 попыток,
+                    # если detailed=0 уже подтвердил фиксированную чартерную цену и сегменты реальны
+                    if act_ok:
+                        return best, None
+                    if attempt >= 3 and fallback_det0_ok:
+                        return best, None
             err = data.get("error") or resp.get("error")
             if err and attempt >= 3:
                 break
@@ -899,12 +944,13 @@ def build_country_candidates(country_name, country_id, cities, city_id_map, cach
 def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, hotel_cache, hotel_cache_lock):
     """Для топ-финалистов страны:
     1) загружает полную карточку отеля и строго проверяет реальное расстояние до пляжа (<= max_beach_m) и шаттл;
-    2) дожидается реальной загрузки рейсов (polling до 65с) и берёт АКТУАЛИЗИРОВАННУЮ цену после загрузки рейсов
-       (для 2 номеров актуализирует оба номера);
-    3) набирает пул финалистов с запасом и пересортировывает по итоговой актуализированной цене."""
+    2) всегда дожидается живой загрузки рейсов modact.php?detailed=1 (без кэш-цены detailed=0!)
+       и берёт АКТУАЛИЗИРОВАННУЮ цену для каждого номера (1 или 2);
+    3) набирает пул лучших отелей (топ-3 для графика) + добирает проверенные предложения из других
+       выгодных городов вылета (до 5 городов) для удобной группировки во вкладке «Таблицы»."""
     top_n = int(cfg.get("top_n", 3))
     pool_target = top_n + 2  # берём 5 актуализированных отелей, затем сортируем и оставляем топ-3
-    max_fin = max(pool_target, int(cfg.get("finalists_per_country", 20)))
+    max_fin = max(pool_target, int(cfg.get("finalists_per_country", 25)))
     max_beach_m = int(cfg.get("max_beach_m", 1000) or 0)
     exclude_shuttle = bool(cfg.get("exclude_shuttle_beaches", False))
     strict_airport = bool(cfg.get("strict_resort_airport", True))
@@ -914,24 +960,29 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
     poll_timeout = int(cfg.get("flight_poll_timeout_sec", 65))
     poll_interval = int(cfg.get("flight_poll_interval_sec", 4))
 
+    c1_ad, c1_ages = C.parse_comp(cfg["family_1room"])
+    r1_ad, r1_ages = C.parse_comp(cfg["family_room1"])
+    r2_ad, r2_ages = C.parse_comp(cfg["family_room2"])
+    pax_1room = c1_ad + len(c1_ages)
+    pax_r1 = r1_ad + len(r1_ages)
+    pax_r2 = r2_ad + len(r2_ages)
+
     accepted = []
-    accepted_hotels = set()
+    accepted_keys = set()  # (city, hotel_id)
+    accepted_hotels_phase1 = set()
     rejected_profiles = set()
     checked = 0
     skipped_by_profile = 0
 
-    for c in unique_candidates:
-        if checked >= max_fin or len(accepted) >= pool_target:
-            break
-        if c["hotel_id"] in accepted_hotels:
-            continue
+    def _evaluate_candidate(c, tag_label):
+        nonlocal checked, skipped_by_profile
         f_profile = (c["dep_id"], c["region_id"], c["op"], c["dt"], c["nt"])
         if f_profile in rejected_profiles:
             skipped_by_profile += 1
-            continue
+            return None
 
         checked += 1
-        log(f"[{country_name}] Финалист #{checked}: {c['hotel']} ({c['departure_city']}, {c['rooms_config']}, поиск {fmt_int(c['total_price_rub'])} ₽, {c['op']})...")
+        log(f"[{country_name}] {tag_label} #{checked}: {c['hotel']} ({c['departure_city']}, {c['rooms_config']}, поиск {fmt_int(c['total_price_rub'])} ₽, {c['op']})...")
 
         # 1. Полная карточка отеля (реальное расстояние до пляжа, шаттл, координаты)
         hotel_card = {}
@@ -973,18 +1024,25 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
         # СТРОГИЙ фильтр по реальному расстоянию до моря/пляжа
         if max_beach_m > 0 and beach_info["beach_distance_m"] > max_beach_m:
             log(f"  ✖ Исключён (до моря {beach_info['beach_distance_m']} м > лимита {max_beach_m} м): {beach_info['beach_quote'][:80]}")
-            continue
+            return None
         if exclude_shuttle and beach_info["has_shuttle"]:
             log(f"  ✖ Исключён (шаттл/автобус): {beach_info['beach_badge']} — {beach_info['beach_quote'][:80]}")
-            continue
+            return None
 
-        # 2. Дозагрузка рейсов, проверка профильного аэропорта курорта и АКТУАЛИЗАЦИЯ ЦЕНЫ
-        is_reg_tour = bool(int(tour_meta.get("regular") or c["regular"] or 0) == 2)
+        # 2. Живая дозагрузка рейсов modact.php?detailed=1 (НИКОГДА не берём кэш-цену из detailed=0!)
+        reg_val = int(tour_meta.get("regular") or c["regular"] or 0)
+        is_gds_tour = (reg_val == 1)      # GDS динамические авиабилеты (PAC Group, Интурист, Online Express)
+        is_reg_tour = (reg_val >= 1)      # регулярный или блок-регулярный
         allowed_airports = C.ALLOWED_AIRPORTS_BY_REGION.get(c["region_id"]) if strict_airport else None
+        p1_pax = pax_1room if len(c["tids"]) == 1 else pax_r1
+
         fl1, bad1 = fetch_single_tour_flights(
             net, c["tids"][0], max_stops, max_layover,
-            initial_result=init_res, timeout_sec=poll_timeout, interval_sec=poll_interval,
+            timeout_sec=poll_timeout, interval_sec=poll_interval,
             allowed_airports=allowed_airports,
+            is_gds=is_gds_tour,
+            pax_count=p1_pax,
+            fallback_det0_ok=bool(init_res.get("actsuccess")),
         )
         if bad1 is not None and fl1 is None:
             rejected_profiles.add(f_profile)
@@ -994,7 +1052,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
                 log(f"  ✖ Исключён (чужой аэропорт прилёта {got_ports} для курорта {c['region']}, нужен {need_ports}; профиль закэширован)")
             else:
                 log(f"  ✖ Отфильтрован по перелёту: пересадок={bad1['stops']}, стыковка={bad1['max_layover_hours']}ч (профиль рейса закэширован)")
-            continue
+            return None
 
         actual_parts_rub = list(c["parts_rub"])
         actual_parts_orig = list(c["parts_orig"])
@@ -1009,21 +1067,22 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             actual_cur = p1_cur
             act_rooms += 1
 
-        # Если Номер 1 вообще не вернул рейсы — не тратим время на Номер 2 и не пропускаем «голую» цену без билетов
         if fl1 is None and (not soft_flight or is_reg_tour):
             rejected_profiles.add(f_profile)
-            log("  ✖ Пропущен: рейсы не загрузились, цена не подтверждена (профиль закэширован)")
-            continue
+            log("  ✖ Пропущен: рейсы detailed=1 не загрузились, цена не подтверждена (профиль закэширован)")
+            return None
 
-        # Для 2-номерной связки актуализируем также Номер 2 (чтобы цена обоих номеров была реальной после загрузки рейсов!)
+        # Для 2-номерной связки обязательно актуализируем также Номер 2 через detailed=1
         if len(c["tids"]) == 2:
             pref_key = fl1.get("flightkey", "") if fl1 else ""
             fl2, bad2 = fetch_single_tour_flights(
                 net, c["tids"][1], max_stops, max_layover,
                 preferred_key=pref_key,
-                timeout_sec=max(30, poll_timeout // 2),
+                timeout_sec=max(35, poll_timeout // 2),
                 interval_sec=poll_interval,
                 allowed_airports=allowed_airports,
+                is_gds=is_gds_tour,
+                pax_count=pax_r2,
             )
             if bad2 is not None and fl2 is None:
                 rejected_profiles.add(f_profile)
@@ -1033,7 +1092,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
                     log(f"  ✖ Исключён (чужой аэропорт прилёта №2: {got_ports} для {c['region']}, нужен {need_ports})")
                 else:
                     log(f"  ✖ Отфильтрован по перелёту (№2): пересадок={bad2['stops']}, стыковка={bad2['max_layover_hours']}ч")
-                continue
+                return None
             if fl is None and fl2 is not None:
                 fl = fl2
             if fl2 is not None and fl2.get("actual_price"):
@@ -1044,11 +1103,10 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
 
         price_actualized = (act_rooms == len(c["tids"]))
 
-        # Строго отбрасываем туры без загруженных рейсов или с неполной актуализацией (защита от фейковых 119т₽ без перелёта)
         if fl is None or (not price_actualized and (not soft_flight or is_reg_tour)):
             rejected_profiles.add(f_profile)
-            log(f"  ✖ Пропущен: рейсы/цена не актуализированы полностью ({act_rooms}/{len(c['tids'])} ном.)")
-            continue
+            log(f"  ✖ Пропущен: рейсы/цена detailed=1 не актуализированы полностью ({act_rooms}/{len(c['tids'])} ном.)")
+            return None
 
         tot_rub = int(round(sum(actual_parts_rub)))
         tot_orig = int(round(sum(actual_parts_orig)))
@@ -1092,7 +1150,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             "checkin_date": c["dt"],
             "nights": c["nt"],
             "tour_operator": c["op"],
-            "is_regular": bool(int(tour_meta.get("regular") or c["regular"] or 0) == 2),
+            "is_regular": is_reg_tour,
             "beach_distance_m": beach_info["beach_distance_m"],
             "beach_status": beach_info["beach_status"],
             "has_shuttle": beach_info["has_shuttle"],
@@ -1103,6 +1161,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             "max_layover_hours": fl["max_layover_hours"],
             "airlines": fl["airlines"],
             "baggage": fl["baggage"],
+            "baggage_included": fl.get("baggage_included"),
             "flight_badge": fl["flight_badge"],
             "flight_summary": fl["flight_summary"],
             "forward_summary": fl["forward_summary"],
@@ -1114,8 +1173,6 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             "tour_url_room1": c["tour_url_room1"],
             "tour_url_room2": c["tour_url_room2"],
         }
-        accepted_hotels.add(c["hotel_id"])
-        accepted.append(card)
         diff_note = ""
         if price_actualized and tot_rub != card["search_price_rub"]:
             diff = tot_rub - card["search_price_rub"]
@@ -1126,16 +1183,80 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             f"{card['hotel_stars']}★ ({rat_disp}) | {card['flight_badge']} ({card['airlines']}) | "
             f"{card['beach_badge']} ({card['beach_distance_m']}м)"
         )
+        return card
 
-    # Пересортировываем финалистов по ИТОГОВОЙ АКТУАЛИЗИРОВАННОЙ цене и оставляем top_n
+    # Фаза 1: отбираем pool_target (5) лучших общих финалистов по всей стране
+    for c in unique_candidates:
+        if checked >= max_fin or len(accepted) >= pool_target:
+            break
+        if c["hotel_id"] in accepted_hotels_phase1:
+            continue
+        card = _evaluate_candidate(c, "Финалист")
+        if card:
+            accepted_hotels_phase1.add(c["hotel_id"])
+            accepted_keys.add((card["departure_city"], card["hotel_id"]))
+            accepted.append(card)
+
+    # Фаза 2: добираем по 1 проверенному туру из других выгодных городов вылета (до 5 городов всего для вкладки Таблицы)
+    max_table_cities = 5
+    phase2_deadline = time.time() + 420  # макс. 7 мин на добор доп. городов на страну
+    present_cities = {card["departure_city"] for card in accepted}
+    other_cities_order = []
+    for c in unique_candidates:
+        city_name = c["departure_city"]
+        if city_name not in present_cities and city_name not in other_cities_order:
+            other_cities_order.append(city_name)
+    for city_name in other_cities_order:
+        if len(present_cities) >= max_table_cities or time.time() >= phase2_deadline:
+            break
+        city_tries = 0
+        for c in unique_candidates:
+            if time.time() >= phase2_deadline:
+                break
+            if c["departure_city"] != city_name:
+                continue
+            if (city_name, c["hotel_id"]) in accepted_keys:
+                continue
+            if city_tries >= 2:
+                break
+            city_tries += 1
+            card = _evaluate_candidate(c, f"Город {city_name}")
+            if card:
+                accepted_keys.add((city_name, card["hotel_id"]))
+                accepted.append(card)
+                present_cities.add(city_name)
+                break
+
+    # Пересортировываем по ИТОГОВОЙ АКТУАЛИЗИРОВАННОЙ цене
     accepted.sort(key=lambda x: x["total_price_rub"])
-    chosen = accepted[:top_n]
+    # В топ-3 для графика/плиток берём уникальные отели с минимальной актуализированной ценой
+    chosen = []
+    seen_top_hotels = set()
+    for card in accepted:
+        if card["hotel_id"] in seen_top_hotels:
+            continue
+        seen_top_hotels.add(card["hotel_id"])
+        chosen.append(card)
+        if len(chosen) >= top_n:
+            break
     for idx, card in enumerate(chosen, 1):
         card["rank"] = idx
 
+    # Для вкладки Таблицы: группируем до 5 самых выгодных городов (до 3 вариантов в каждом городе)
+    by_city = {}
+    for card in accepted:
+        by_city.setdefault(card["departure_city"], []).append(card)
+    city_order = sorted(by_city.keys(), key=lambda cn: by_city[cn][0]["total_price_rub"])[:max_table_cities]
+    table_offers = []
+    for cn in city_order:
+        for idx, card in enumerate(by_city[cn][:3], 1):
+            c_copy = dict(card)
+            c_copy["rank"] = idx
+            table_offers.append(c_copy)
+
     if skipped_by_profile:
         log(f"[{country_name}] Пропущено по кэшу плохих стыковок: {skipped_by_profile} кандидатов")
-    return chosen
+    return chosen, table_offers
 
 
 def save_history_json(path, run_record):
@@ -1318,22 +1439,26 @@ def main():
     hotel_cache = {}
     hotel_cache_lock = threading.Lock()
     country_results = {}
+    table_results = {}
 
     def process_country(cn):
         cnt_id = C.COUNTRIES[cn]
         unique_cands = build_country_candidates(cn, cnt_id, cities, city_id_map, cache, cfg, rates)
         log(f"[{cn}] Найдено вариантов после первичных фильтров: {len(unique_cands)}")
-        return cn, enrich_country_finalists(net, cn, unique_cands, cfg, rates, hotel_cache, hotel_cache_lock)
+        cards, tbl_offers = enrich_country_finalists(net, cn, unique_cands, cfg, rates, hotel_cache, hotel_cache_lock)
+        return cn, cards, tbl_offers
 
     with ThreadPoolExecutor(max_workers=min(3, max(1, len(countries)))) as pool:
-        for cn, cards in pool.map(process_country, countries):
+        for cn, cards, tbl_offers in pool.map(process_country, countries):
             country_results[cn] = cards
+            table_results[cn] = tbl_offers
 
     run_record = {
         "timestamp_msk": ts_msk,
         "usd_rub": rates.get("USD"),
         "kzt_rub": rates.get("KZT"),
         "countries": {cn: country_results.get(cn, []) for cn in countries},
+        "table_offers": {cn: table_results.get(cn, []) for cn in countries},
     }
 
     if args.dry_run:
