@@ -1526,15 +1526,13 @@ def main():
     except Exception as e:
         print(f"[build_site] Ошибка генерации сайта: {e}")
 
-    # Пересборка объединённого приложения «Тур+Авиа-В»
-    combo_builder = os.path.join(os.path.dirname(C.BASE_DIR), "combo", "build_combo.py")
+    # Пересборка объединённого приложения «Тур+Авиа-В» (в отдельном процессе, чтобы не конфликтовал config.py)
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    combo_builder = os.path.join(repo_root, "combo", "build_combo.py")
     if os.path.exists(combo_builder):
         try:
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("build_combo", combo_builder)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            mod.main()
+            import subprocess
+            subprocess.run([sys.executable, combo_builder], check=False)
         except Exception as e:
             print(f"[build_combo] Ошибка генерации объединённого сайта: {e}")
 
