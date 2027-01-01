@@ -1285,8 +1285,10 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             accepted_keys.add((card["departure_city"], card["hotel_id"]))
             accepted.append(card)
 
-    # Фаза 2: добираем по 1 проверенному туру из других выгодных городов вылета (до 5 городов всего для вкладки Таблицы)
-    max_table_cities = 5
+    # Фаза 2: добираем по 1 проверенному туру из любимых городов (приоритет!) и других выгодных городов вылета
+    fav_cfg = cfg.get("favorites") or {}
+    fav_cities = {str(x).strip().lower() for x in (fav_cfg.get("cities") or []) if str(x).strip()}
+    max_table_cities = max(5, 5 + len(fav_cities))
     phase2_deadline = time.time() + 300  # макс. 5 мин на добор доп. городов на страну
     present_cities = {card["departure_city"] for card in accepted}
     other_cities_order = []
@@ -1294,6 +1296,8 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
         city_name = c["departure_city"]
         if city_name not in present_cities and city_name not in other_cities_order:
             other_cities_order.append(city_name)
+    # Сначала проверяем любимые города вылета (например, Астану), затем остальные по цене
+    other_cities_order.sort(key=lambda cn: (0 if cn.lower() in fav_cities else 1))
     for city_name in other_cities_order:
         if len(present_cities) >= max_table_cities or time.time() >= phase2_deadline:
             break
@@ -1330,13 +1334,17 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
     for idx, card in enumerate(chosen, 1):
         card["rank"] = idx
 
-    # Для вкладки Таблицы: группируем до 5 самых выгодных городов (до 3 вариантов в каждом городе)
+    # Для вкладки Таблицы: группируем до 5 выгодных городов + обязательно любимые города (до 3 вариантов в городе)
     by_city = {}
     for card in accepted:
         by_city.setdefault(card["departure_city"], []).append(card)
-    city_order = sorted(by_city.keys(), key=lambda cn: by_city[cn][0]["total_price_rub"])[:max_table_cities]
+    city_order = sorted(by_city.keys(), key=lambda cn: by_city[cn][0]["total_price_rub"])
+    top_cities_kept = city_order[:5]
+    for cn in city_order[5:]:
+        if cn.lower() in fav_cities and cn not in top_cities_kept:
+            top_cities_kept.append(cn)
     table_offers = []
-    for cn in city_order:
+    for cn in top_cities_kept:
         for idx, card in enumerate(by_city[cn][:3], 1):
             c_copy = dict(card)
             c_copy["rank"] = idx

@@ -59,6 +59,11 @@
   "strict_resort_airport": true,
   "exclude_persian_gulf_transit": true,
   "exclude_gds_packagers": true,
+  "favorites": {
+    "cities": ["Астана"],
+    "resorts": ["Дананг", "Самуи"],
+    "airlines": ["Air Astana", "Cathay Pacific"]
+  },
   "max_stops": 2,
   "max_layover_hours": 8,
   "soft_flight_filter": false,

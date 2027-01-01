@@ -282,6 +282,11 @@ DEFAULT_SETTINGS = {
     "strict_resort_airport": True,
     "exclude_persian_gulf_transit": True,
     "exclude_gds_packagers": True,
+    "favorites": {
+        "cities": ["Астана"],
+        "resorts": ["Дананг", "Самуи"],
+        "airlines": ["Air Astana", "Cathay Pacific"],
+    },
     "max_stops": 2,
     "max_layover_hours": 8.0,
     "soft_flight_filter": False,

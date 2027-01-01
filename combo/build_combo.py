@@ -534,12 +534,18 @@ def repo_slug():
 
 def build_html(runs, tv_settings, av_settings):
     built_msk = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M")
+    default_favorites = (tv_settings.get("favorites") if isinstance(tv_settings, dict) else None) or {
+        "cities": ["Астана"],
+        "resorts": ["Дананг", "Самуи"],
+        "airlines": ["Air Astana", "Cathay Pacific"],
+    }
     payload = {
         "app_name": APP_NAME,
         "built_msk": built_msk,
         "repo": repo_slug(),
         "countries": COUNTRIES_ORDER,
         "gulf_ports_list": sorted(C.PERSIAN_GULF_TRANSIT_AIRPORTS),
+        "default_favorites": default_favorites,
         "tv_settings": tv_settings,
         "av_settings": av_settings,
         "runs": runs,
@@ -814,6 +820,65 @@ html, body {{
   border: 1px solid var(--border); background: var(--surface-2); color: #cbd5e1;
   border-radius: 7px; padding: 3px 7px; font-size: 10.5px; font-weight: 600;
 }}
+.chip-btn {{
+  border: 1px solid var(--border); background: var(--surface-2); color: #cbd5e1;
+  border-radius: 7px; padding: 4px 8px; font-size: 10.5px; font-weight: 600;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+}}
+.chip-btn.fav-on {{
+  background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.55); color: #fde68a; font-weight: 700;
+}}
+.chip-btn.sug {{ background: rgba(255,255,255,0.03); color: var(--muted); font-size: 10px; padding: 3px 7px; }}
+.chip-btn.sug:active {{ background: rgba(245,158,11,0.16); color: #fde68a; }}
+.fav-field {{ display: flex; flex-direction: column; gap: 5px; padding-top: 4px; border-top: 1px solid rgba(148,163,184,0.12); }}
+.fav-field:first-of-type {{ border-top: 0; padding-top: 0; }}
+.fav-lbl {{ font-size: 11px; font-weight: 700; color: #e2e8f0; }}
+.fav-add-row {{ display: flex; gap: 5px; }}
+.fav-add-row .inp {{ padding: 6px 8px; font-size: 11.5px; }}
+
+/* Закреплённый блок «⭐ Любимые» вверху Таблиц */
+.fav-board {{
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.11), rgba(19, 28, 49, 0.96));
+  border-bottom: 1.5px solid rgba(245, 158, 11, 0.38);
+  padding: 7px 7px 6px;
+  display: flex; flex-direction: column; gap: 5px;
+}}
+.fav-board-head {{
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}}
+.fav-board-title {{ font-size: 11px; font-weight: 800; color: #fde68a; letter-spacing: 0.01em; }}
+.fav-board-acts {{ display: flex; gap: 4px; }}
+.fav-sec {{
+  background: rgba(11, 17, 32, 0.55); border: 1px solid rgba(245, 158, 11, 0.22);
+  border-radius: 8px; overflow: hidden;
+}}
+.fav-sec-head {{
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 4px 7px; background: rgba(245, 158, 11, 0.1);
+  font-size: 10.5px; font-weight: 800; color: #fef3c7;
+}}
+.fav-cnt {{ font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 5px; }}
+.fav-cnt.ok {{ background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }}
+.fav-cnt.none {{ background: rgba(148, 163, 184, 0.16); color: #94a3b8; }}
+.fav-hit {{
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 5px 7px; border-top: 1px solid rgba(148, 163, 184, 0.1);
+  border-left: 2.5px solid #f59e0b; cursor: pointer; font-size: 10.8px;
+}}
+.fav-hit:active {{ background: rgba(245, 158, 11, 0.14); }}
+.fav-hit-main {{ min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 1px; }}
+.fav-hit-l1 {{ display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; }}
+.fav-hit-l2 {{ font-size: 9.8px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.fav-miss {{
+  padding: 5px 7px; border-top: 1px solid rgba(148, 163, 184, 0.08);
+  font-size: 10px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+}}
+.fav-jump {{
+  border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd; border-radius: 5px; padding: 1px 6px; font-size: 9.5px; font-weight: 700; cursor: pointer;
+}}
+.fav-star {{ color: #fbbf24; font-size: 10px; margin-right: 2px; }}
+.hist-table tr.is-fav td:first-child {{ border-left: 2.5px solid #f59e0b; }}
 
 /* Нижняя навигация */
 .bottom-nav {{
@@ -934,6 +999,7 @@ html, body {{
         </select>
       </div>
       <div class="tbl-scroll">
+        <div id="favPinBoard"></div>
         <table class="hist-table">
           <thead>
             <tr>
@@ -950,6 +1016,44 @@ html, body {{
 
     <!-- ВКЛАДКА 3: НАСТРОЙКИ И УПРАВЛЕНИЕ -->
     <section class="view scroll-view" id="view-settings">
+      <div class="set-card" style="border-color:rgba(245,158,11,0.38);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <div class="set-title" style="color:#fde68a;">⭐ Любимые (обязательный показ в таблице)</div>
+          <button class="pill-btn" id="resetFavBtn" type="button">Сбросить</button>
+        </div>
+        <div class="hint">Всё указанное ниже всегда закрепляется вверху вкладки «Таблицы» (если есть в замере — показывает лучшие цены; если нет — явно пишет, чего нет, и подсказывает другие страны). Изменения сохраняются мгновенно.</div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">✈️ Любимые города вылета</div>
+          <div class="chips" id="favCitiesChips"></div>
+          <div class="fav-add-row">
+            <input class="inp" id="favCityInp" type="text" placeholder="Например: Астана, Челябинск, Москва…">
+            <button class="pill-btn active" id="favCityAddBtn" type="button">+ Добавить</button>
+          </div>
+          <div class="chips" id="favCitiesSug"></div>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">🏝️ Любимые города отдыха / курорты</div>
+          <div class="chips" id="favResortsChips"></div>
+          <div class="fav-add-row">
+            <input class="inp" id="favResortInp" type="text" placeholder="Например: Дананг, Пхукет, Самуи, Нячанг…">
+            <button class="pill-btn active" id="favResortAddBtn" type="button">+ Добавить</button>
+          </div>
+          <div class="chips" id="favResortsSug"></div>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">🛫 Любимые авиакомпании</div>
+          <div class="chips" id="favAirlinesChips"></div>
+          <div class="fav-add-row">
+            <input class="inp" id="favAirlineInp" type="text" placeholder="Эйр Астана, Cathay, VietJet, Аэрофлот…">
+            <button class="pill-btn active" id="favAirlineAddBtn" type="button">+ Добавить</button>
+          </div>
+          <div class="chips" id="favAirlinesSug"></div>
+        </div>
+      </div>
+
       <div class="set-card">
         <div class="set-title">Принципы безопасности «{APP_NAME}»</div>
         <div class="rule-box">
@@ -1344,6 +1448,250 @@ function renderDashboard(rebuildChart = true) {{
   if (rebuildChart) initChart();
 }}
 
+// === ⭐ ЛЮБИМЫЕ (города вылета, курорты, авиакомпании) ===
+const FAV_KEY = "tour_avia_v_favorites_v1";
+let favCollapsed = false;
+
+const FAV_PRESET_CITIES = ["Астана", "Алматы", "Челябинск", "Екатеринбург", "Москва", "Новосибирск", "Казань", "Уфа", "Омск", "Костанай"];
+const FAV_PRESET_RESORTS = ["Дананг", "Пхукет", "Самуи", "Нячанг", "Фукуок", "Муйне", "Краби", "Хургада", "Шарм-эль-Шейх", "Северный Гоа"];
+const FAV_PRESET_AIRLINES = ["Air Astana", "Cathay Pacific", "VietJet Air", "Аэрофлот", "SCAT", "Turkish Airlines", "Bangkok Airways", "AlMasria", "Икар"];
+
+const AIRLINE_SYNONYMS = [
+  ["air astana", "эйр астана", "астана", "kc"],
+  ["cathay pacific", "cathay", "катай", "кэтэй", "cx"],
+  ["vietjet", "vietjet air", "вьетджет", "vj"],
+  ["аэрофлот", "aeroflot", "su"],
+  ["scat", "scat airlines", "скат", "dv"],
+  ["bangkok airways", "бангкок", "pg"],
+  ["turkish airlines", "turkish", "туркиш", "tk"],
+  ["pegasus", "пегасус", "pc"],
+  ["almasria", "almasria universal", "альмасрия", "uj"],
+  ["икар", "ikar", "eo"],
+  ["s7", "s7 airlines", "сибирь"],
+  ["uzbekistan", "uzbekistan airways", "узбекистан", "hy"],
+  ["airasia", "air asia", "эйр азия", "fd", "ak", "xj"],
+  ["vietnam airlines", "вьетнам", "vn"],
+  ["air cairo", "эйр каир", "sm"],
+];
+
+const RESORT_SYNONYMS = [
+  ["дананг", "danang", "da nang", "dad"],
+  ["пхукет", "phuket", "hkt", "патонг", "карон", "ката"],
+  ["самуи", "samui", "usm", "чавенг"],
+  ["нячанг", "nha trang", "cxr", "камрань"],
+  ["фукуок", "phu quoc", "pqc"],
+  ["муйне", "фантьет", "mui ne", "phan thiet"],
+  ["краби", "krabi", "kbv"],
+  ["хургада", "hurghada", "hrg"],
+  ["шарм-эль-шейх", "шарм", "sharm", "ssh"],
+  ["северный гоа", "южный гоа", "гоа", "goa", "goi", "gox"],
+];
+
+const CITY_SYNONYMS = [
+  ["астана", "нур-султан", "nqz", "tse"],
+  ["алматы", "алма-ата", "ala"],
+  ["москва", "мск", "mow", "svo", "dme", "vko"],
+  ["екатеринбург", "екб", "svx"],
+  ["челябинск", "чек", "cek"],
+  ["новосибирск", "нск", "ovb"],
+  ["казань", "kzn"],
+  ["уфа", "ufa"],
+  ["омск", "oms"],
+  ["костанай", "ksn"],
+  ["актобе", "akx"],
+];
+
+function getDefaultFavorites() {{
+  const def = APP.default_favorites || {{}};
+  return {{
+    cities: Array.isArray(def.cities) ? def.cities.slice() : ["Астана"],
+    resorts: Array.isArray(def.resorts) ? def.resorts.slice() : ["Дананг", "Самуи"],
+    airlines: Array.isArray(def.airlines) ? def.airlines.slice() : ["Air Astana", "Cathay Pacific"],
+  }};
+}}
+
+function loadFavorites() {{
+  try {{
+    const raw = localStorage.getItem(FAV_KEY);
+    if (raw) {{
+      const p = JSON.parse(raw);
+      if (p && Array.isArray(p.cities) && Array.isArray(p.resorts) && Array.isArray(p.airlines)) return p;
+    }}
+  }} catch (_) {{}}
+  return getDefaultFavorites();
+}}
+
+let favorites = loadFavorites();
+
+function saveFavorites(toastMsg) {{
+  try {{ localStorage.setItem(FAV_KEY, JSON.stringify(favorites)); }} catch (_) {{}}
+  if (toastMsg) showToast(toastMsg);
+}}
+
+function expandTerms(query, synGroups) {{
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return [];
+  const terms = new Set([q]);
+  synGroups.forEach((grp) => {{
+    if (grp.some((g) => g === q || (q.length >= 3 && g.includes(q)) || (g.length >= 3 && q.includes(g)))) {{
+      grp.forEach((g) => terms.add(g));
+    }}
+  }});
+  return Array.from(terms);
+}}
+
+function cardMatchesCity(card, favCity) {{
+  const hay = `${{card.departure_city || ""}} ${{card.origin_iata || ""}}`.toLowerCase();
+  return expandTerms(favCity, CITY_SYNONYMS).some((t) => hay.includes(t));
+}}
+
+function cardMatchesResort(card, favResort) {{
+  const hay = `${{card.resort || ""}} ${{card.hotel_name || ""}} ${{card.arrival_airport || ""}}`.toLowerCase();
+  return expandTerms(favResort, RESORT_SYNONYMS).some((t) => hay.includes(t));
+}}
+
+function cardMatchesAirline(card, favAirline) {{
+  const terms = expandTerms(favAirline, AIRLINE_SYNONYMS);
+  const segParts = [];
+  const segs = card.segments || {{}};
+  ["forward", "reverse"].forEach((dir) => {{
+    (segs[dir] || []).forEach((s) => {{
+      if (s.airline) segParts.push(s.airline);
+      if (s.flight_no) segParts.push(s.flight_no);
+    }});
+  }});
+  const hay = `${{card.airlines || ""}} ${{segParts.join(" ")}}`.toLowerCase();
+  return terms.some((t) => {{
+    if (t.length <= 2) {{
+      // Код авиакомпании (KC, CX, SU...) проверяем по префиксу номера рейса
+      return segParts.some((p) => String(p).toLowerCase().startsWith(t));
+    }}
+    return hay.includes(t);
+  }});
+}}
+
+function getCardFavoriteTags(card) {{
+  const tags = [];
+  (favorites.cities || []).forEach((x) => {{ if (cardMatchesCity(card, x)) tags.push(x); }});
+  (favorites.resorts || []).forEach((x) => {{ if (cardMatchesResort(card, x)) tags.push(x); }});
+  (favorites.airlines || []).forEach((x) => {{ if (cardMatchesAirline(card, x)) tags.push(x); }});
+  return tags;
+}}
+
+function cardMatchesAnyFavorite(card) {{
+  return getCardFavoriteTags(card).length > 0;
+}}
+
+function renderFavPinBoard() {{
+  const board = document.getElementById("favPinBoard");
+  if (!board) return;
+  const totalFavs = (favorites.cities || []).length + (favorites.resorts || []).length + (favorites.airlines || []).length;
+  if (!totalFavs) {{
+    board.innerHTML = "";
+    return;
+  }}
+
+  const run = APP.runs[selectedRunIdx] || APP.runs[APP.runs.length - 1] || null;
+  const runTs = run ? run.timestamp_msk : "";
+
+  const wrap = document.createElement("div");
+  wrap.className = "fav-board";
+
+  const head = document.createElement("div");
+  head.className = "fav-board-head";
+  const allNames = [].concat(favorites.cities || [], favorites.resorts || [], favorites.airlines || []).slice(0, 4).join(" · ");
+  head.innerHTML = `
+    <span class="fav-board-title">⭐ Любимые (${{totalFavs}}): ${{esc(allNames)}}${{totalFavs > 4 ? "…" : ""}}</span>
+    <div class="fav-board-acts">
+      <button class="pill-btn" id="favEditJumpBtn" type="button">⚙️ Изменить</button>
+      <button class="pill-btn" id="favCollapseBtn" type="button">${{favCollapsed ? "Развернуть" : "Свернуть"}}</button>
+    </div>`;
+  wrap.appendChild(head);
+
+  if (!favCollapsed && run) {{
+    const itemsDef = [];
+    (favorites.cities || []).forEach((v) => itemsDef.push({{ kind: "city", icon: "✈️", label: `Вылет: ${{v}}`, emptyNoun: `вылета из «${{v}}»`, val: v, fn: cardMatchesCity }}));
+    (favorites.resorts || []).forEach((v) => itemsDef.push({{ kind: "resort", icon: "🏝️", label: `Курорт: ${{v}}`, emptyNoun: `курорта «${{v}}»`, val: v, fn: cardMatchesResort }}));
+    (favorites.airlines || []).forEach((v) => itemsDef.push({{ kind: "airline", icon: "🛫", label: `Авиа: ${{v}}`, emptyNoun: `авиакомпании «${{v}}»`, val: v, fn: cardMatchesAirline }}));
+
+    itemsDef.forEach((def) => {{
+      const curList = filterOffers(run, tblCountry).filter((c) => def.fn(c, def.val));
+      const sec = document.createElement("div");
+      sec.className = "fav-sec";
+      const sHead = document.createElement("div");
+      sHead.className = "fav-sec-head";
+      sHead.innerHTML = `
+        <span>${{def.icon}} ${{esc(def.label)}}</span>
+        <span class="fav-cnt ${{curList.length ? "ok" : "none"}}">${{curList.length ? "найдено: " + curList.length : "нет в «" + esc(tblCountry) + "»"}}</span>`;
+      sec.appendChild(sHead);
+
+      if (curList.length) {{
+        curList.slice(0, 3).forEach((card) => {{
+          const hit = document.createElement("div");
+          hit.className = "fav-hit";
+          const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️без ОАЭ" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
+          hit.innerHTML = `
+            <div class="fav-hit-main">
+              <div class="fav-hit-l1">
+                <span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span>
+                <b style="color:#fff">${{fmtRub(card.total_price_rub)}}</b>
+                <span style="color:#cbd5e1">${{esc(shortCity(card.departure_city))}} · ${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н</span>
+              </div>
+              <div class="fav-hit-l2">${{esc(card.hotel_name)}} · ${{esc(card.resort)}} · ${{esc(card.flight_badge)}} ${{gTag}} · ${{esc(card.airlines)}}</div>
+            </div>
+            <span style="color:#fde68a;font-size:12px;">↗</span>`;
+          hit.onclick = () => openModal(card, runTs);
+          sec.appendChild(hit);
+        }});
+      }} else {{
+        // Проверяем, есть ли в других странах этого же замера
+        const otherHits = [];
+        APP.countries.forEach((cn) => {{
+          if (cn === tblCountry) return;
+          const m = filterOffers(run, cn).filter((c) => def.fn(c, def.val));
+          if (m.length) otherHits.push({{ cn, minP: m[0].total_price_rub, cnt: m.length }});
+        }});
+        // Проверяем, не скрыто ли фильтрами (например, GDS/PAC) в текущем или других замерах
+        const rawCur = ((run.countries && run.countries[tblCountry]) || []).filter((c) => def.fn(c, def.val));
+        const hiddenByFilter = rawCur.length > 0;
+
+        const miss = document.createElement("div");
+        miss.className = "fav-miss";
+        if (otherHits.length) {{
+          const txt = document.createElement("span");
+          txt.textContent = `В «${{tblCountry}}» нет ${{def.emptyNoun}}, но есть в:`;
+          miss.appendChild(txt);
+          otherHits.forEach((oh) => {{
+            const jb = document.createElement("button");
+            jb.type = "button";
+            jb.className = "fav-jump";
+            jb.textContent = `→ ${{oh.cn}} от ${{fmtK(oh.minP)}}₽`;
+            jb.onclick = () => {{ tblCountry = oh.cn; renderTableView(); }};
+            miss.appendChild(jb);
+          }});
+        }} else if (hiddenByFilter) {{
+          const txt = document.createElement("span");
+          txt.textContent = `Скрыто активными фильтрами («🚫Без PAC» или «🛡️Без ОАЭ») — найдено ${{rawCur.length}} шт.`;
+          miss.appendChild(txt);
+        }} else {{
+          const txt = document.createElement("span");
+          txt.textContent = `В текущем замере (${{shortTs(runTs)}}) нет предложений для ${{def.emptyNoun}}.`;
+          miss.appendChild(txt);
+        }}
+        sec.appendChild(miss);
+      }}
+      wrap.appendChild(sec);
+    }});
+  }}
+
+  board.innerHTML = "";
+  board.appendChild(wrap);
+  const editBtn = document.getElementById("favEditJumpBtn");
+  if (editBtn) editBtn.onclick = () => switchTab("settings");
+  const colBtn = document.getElementById("favCollapseBtn");
+  if (colBtn) colBtn.onclick = () => {{ favCollapsed = !favCollapsed; renderFavPinBoard(); }};
+}}
+
 // === ТАБЛИЦЫ (группировка по выгодным городам) ===
 function renderTableTabs() {{
   const wrap = document.getElementById("tblCountryTabs");
@@ -1361,6 +1709,7 @@ function renderTableTabs() {{
 
 function renderTableView() {{
   renderTableTabs();
+  renderFavPinBoard();
   const q = (document.getElementById("tblSearch").value || "").trim().toLowerCase();
   const sortMode = document.getElementById("tblSort").value;
   const groupsMap = new Map();
@@ -1369,7 +1718,7 @@ function renderTableView() {{
     const offers = filterOffers(run, tblCountry);
     offers.forEach((card) => {{
       if (q) {{
-        const hay = `${{card.hotel_name}} ${{card.resort}} ${{card.departure_city}} ${{card.tour_operator}} ${{card.source_label}}`.toLowerCase();
+        const hay = `${{card.hotel_name}} ${{card.resort}} ${{card.departure_city}} ${{card.tour_operator}} ${{card.airlines}} ${{card.source_label}}`.toLowerCase();
         if (!hay.includes(q)) return;
       }}
       const city = card.departure_city || "Вылет";
@@ -1402,12 +1751,13 @@ function renderTableView() {{
   const runCounters = {{}};
   groups.forEach((grp) => {{
     runCounters[grp.rIdx] = (runCounters[grp.rIdx] || 0) + 1;
+    const isFavCity = (favorites.cities || []).some((fc) => cardMatchesCity({{ departure_city: grp.city }}, fc));
     const gTr = document.createElement("tr");
-    gTr.className = "t-group";
+    gTr.className = "t-group" + (isFavCity ? " is-fav-grp" : "");
     gTr.innerHTML = `
       <td colspan="4">
         <div class="t-group-flex">
-          <span class="t-group-title">${{runCounters[grp.rIdx]}}. ✈️ ${{esc(grp.city)}} · ${{esc(shortTs(grp.ts))}}</span>
+          <span class="t-group-title">${{runCounters[grp.rIdx]}}. ${{isFavCity ? "⭐ " : ""}}✈️ ${{esc(grp.city)}} · ${{esc(shortTs(grp.ts))}}</span>
           <span class="t-group-meta">от ${{fmtRub(grp.minPrice)}} · ${{grp.rows.length}} шт.</span>
         </div>
       </td>`;
@@ -1415,15 +1765,21 @@ function renderTableView() {{
 
     grp.rows.forEach(({{ ts, card }}) => {{
       const tr = document.createElement("tr");
+      const favTags = getCardFavoriteTags(card);
+      const isFav = favTags.length > 0;
+      if (isFav) tr.className = "is-fav";
+      const favBadges = isFav
+        ? favTags.slice(0, 2).map((t) => `<span class="fav-match-tag">⭐${{esc(t)}}</span>`).join("")
+        : "";
       const stars = card.hotel_stars ? `${{card.hotel_stars}}★` : "";
       const rat = card.hotel_rating > 0 ? Number(card.hotel_rating).toFixed(1) : "";
       const dist = card.beach_distance_m ? `${{card.beach_distance_m}}м` : "1л";
       const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️ок" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
       tr.innerHTML = `
-        <td style="white-space:nowrap;">${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н<span class="t-sub"><span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span> ${{esc(card.rooms_short)}}</span></td>
+        <td style="white-space:nowrap;">${{isFav ? '<span class="fav-star">⭐</span>' : ''}}${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н<span class="t-sub"><span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span> ${{esc(card.rooms_short)}}</span></td>
         <td class="t-price">${{fmtK(card.total_price_rub)}}₽<span class="t-sub">${{esc(card.meal_type)}}</span></td>
-        <td><div class="t-hotel">${{esc(card.hotel_name)}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}} · 🏖️${{esc(dist)}}${{card.road_km ? " · 🚗" + card.road_km + "км" : ""}}</span></td>
-        <td style="white-space:nowrap;font-size:10px;">${{esc(card.flight_badge)}} ${{gTag}}<span class="t-sub">${{esc(card.tour_operator.slice(0,14))}}</span></td>`;
+        <td><div class="t-hotel">${{esc(card.hotel_name)}}${{favBadges}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}} · ${{esc(card.resort)}} · 🏖️${{esc(dist)}}${{card.road_km ? " · 🚗" + card.road_km + "км" : ""}}</span></td>
+        <td style="white-space:nowrap;font-size:10px;">${{esc(card.flight_badge)}} ${{gTag}}<span class="t-sub">${{esc((card.airlines || card.tour_operator || "").slice(0,15))}}</span></td>`;
       tr.onclick = () => openModal(card, ts);
       tbody.appendChild(tr);
     }});
@@ -1432,8 +1788,90 @@ function renderTableView() {{
 document.getElementById("tblSearch").addEventListener("input", renderTableView);
 document.getElementById("tblSort").addEventListener("change", renderTableView);
 
-// === УПРАВЛЕНИЕ ===
+// === УПРАВЛЕНИЕ И РЕДАКТОР ЛЮБИМЫХ ===
+function renderFavCategoryEditor(key, chipsId, sugId, presets) {{
+  const cur = favorites[key] || [];
+  const cWrap = document.getElementById(chipsId);
+  cWrap.innerHTML = "";
+  if (!cur.length) {{
+    cWrap.innerHTML = `<span class="hint">Не указано (нажмите на подсказку ниже или введите вручную)</span>`;
+  }} else {{
+    cur.forEach((val) => {{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn fav-on";
+      b.innerHTML = `⭐ ${{esc(val)}} <span style="opacity:.75">✕</span>`;
+      b.onclick = () => {{
+        favorites[key] = (favorites[key] || []).filter((x) => x !== val);
+        saveFavorites(`Убрано из любимых: ${{val}}`);
+        renderFavEditor();
+      }};
+      cWrap.appendChild(b);
+    }});
+  }}
+
+  const sWrap = document.getElementById(sugId);
+  sWrap.innerHTML = "";
+  const curLow = new Set(cur.map((x) => x.toLowerCase()));
+  presets.forEach((p) => {{
+    if (curLow.has(p.toLowerCase())) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip-btn sug";
+    b.textContent = "+ " + p;
+    b.onclick = () => addFavoriteItem(key, p);
+    sWrap.appendChild(b);
+  }});
+}}
+
+function addFavoriteItem(key, raw) {{
+  const parts = String(raw || "").split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return;
+  favorites[key] = favorites[key] || [];
+  const existingLow = new Set(favorites[key].map((x) => x.toLowerCase()));
+  let added = 0;
+  parts.forEach((val) => {{
+    if (!existingLow.has(val.toLowerCase())) {{
+      favorites[key].push(val);
+      existingLow.add(val.toLowerCase());
+      added += 1;
+    }}
+  }});
+  if (added) {{
+    saveFavorites("⭐ Любимые обновлены и закреплены в таблице");
+    renderFavEditor();
+  }}
+}}
+
+function renderFavEditor() {{
+  renderFavCategoryEditor("cities", "favCitiesChips", "favCitiesSug", FAV_PRESET_CITIES);
+  renderFavCategoryEditor("resorts", "favResortsChips", "favResortsSug", FAV_PRESET_RESORTS);
+  renderFavCategoryEditor("airlines", "favAirlinesChips", "favAirlinesSug", FAV_PRESET_AIRLINES);
+}}
+
+[
+  ["cities", "favCityInp", "favCityAddBtn"],
+  ["resorts", "favResortInp", "favResortAddBtn"],
+  ["airlines", "favAirlineInp", "favAirlineAddBtn"],
+].forEach(([key, inpId, btnId]) => {{
+  const inp = document.getElementById(inpId);
+  const btn = document.getElementById(btnId);
+  const submit = () => {{
+    addFavoriteItem(key, inp.value);
+    inp.value = "";
+  }};
+  btn.addEventListener("click", submit);
+  inp.addEventListener("keydown", (e) => {{ if (e.key === "Enter") {{ e.preventDefault(); submit(); }} }});
+}});
+
+document.getElementById("resetFavBtn").addEventListener("click", () => {{
+  favorites = getDefaultFavorites();
+  saveFavorites("⭐ Восстановлены любимые по умолчанию");
+  renderFavEditor();
+}});
+
 function renderSettingsView() {{
+  renderFavEditor();
   const cWrap = document.getElementById("activeCitiesView");
   const cities = (APP.tv_settings && APP.tv_settings.departure_cities) || [];
   cWrap.innerHTML = cities.map((c) => `<span class="chip">${{esc(c)}}</span>`).join("");
