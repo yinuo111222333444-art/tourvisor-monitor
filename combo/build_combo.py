@@ -203,6 +203,18 @@ def normalize_aviasales_combo(item, country_name):
     ht_p = int(round(item.get("hotel_price_rub") or 0))
     tot_p = int(round(item.get("total_price_rub") or (fl_p + ht_p)))
 
+    orig_iata = (item.get("origin_iata") or "").strip().lower()
+    dest_iata = (item.get("arrival_airport") or "").strip().lower()
+    dep_iso = item.get("depart_date") or item.get("checkin_date") or ""
+    ret_iso = item.get("return_date") or ""
+    trip_flights_url = ""
+    if orig_iata and dest_iata and dep_iso and ret_iso:
+        trip_flights_url = (
+            f"https://ru.trip.com/flights/showfarefirst?"
+            f"dcity={orig_iata}&acity={dest_iata}&ddate={dep_iso}&rdate={ret_iso}"
+            f"&triptype=rt&class=y&quantity=4&childqty=1&curr=RUB"
+        )
+
     return {
         "source": "diy_combo",
         "source_label": "Сборка · Aviasales + Trip.com",
@@ -223,8 +235,8 @@ def normalize_aviasales_combo(item, country_name):
         "resort": item.get("resort") or "",
         "room_name": item.get("room_name") or "",
         "meal_type": item.get("meal_type") or "RO",
-        "checkin_date": item.get("depart_date") or item.get("checkin_date") or "",
-        "return_date": item.get("return_date") or "",
+        "checkin_date": dep_iso,
+        "return_date": ret_iso,
         "nights": int(item.get("nights") or 0),
         "tour_operator": "Aviasales + Trip.com",
         "stops": stops,
@@ -253,6 +265,7 @@ def normalize_aviasales_combo(item, country_name):
         "aviasales_url": item.get("aviasales_url") or "",
         "aviasales_url_bag": item.get("aviasales_url_bag") or "",
         "aviasales_url_nobag": item.get("aviasales_url_nobag") or "",
+        "trip_flights_url": trip_flights_url,
         "trip_url_room1": item.get("trip_url_room1") or "",
         "trip_url_room2": item.get("trip_url_room2") or "",
         "flight_price_rub": fl_p,
@@ -298,7 +311,8 @@ def collect_tv_offers(tv_run, cn):
 
 
 def collect_av_offers(av_run, cn):
-    """Извлекает сборки Авиасейлс + Trip.com для страны (для Египта всегда пусто — только пакетный тур ТО!)."""
+    """Извлекает сборки Авиасейлс + Trip.com для страны (для Египта всегда пусто — только пакетный тур ТО!).
+    Игнорирует самые первые устаревшие замеры без поправки на 5 мест и 2 багажа (group_markup_pct is None)."""
     if cn == "Египет" or not av_run:
         return []
     bucket = (av_run.get("countries") or {}).get(cn) or {}
@@ -306,6 +320,8 @@ def collect_av_offers(av_run, cn):
     seen = set()
     out = []
     for item in combos:
+        if item.get("group_markup_pct") is None:
+            continue
         card = normalize_aviasales_combo(item, cn)
         k = (card["departure_city"], card["hotel_name"], card["checkin_date"], card["nights"], card["total_price_rub"])
         if k in seen:
@@ -601,14 +617,12 @@ html, body {{
 /* Панель режимов (Тур / Авиа+Отель / Залив / GDS) */
 .mode-strip {{
   flex: 0 0 auto;
-  display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px;
 }}
-.mode-strip::-webkit-scrollbar {{ display: none; }}
 .mbtn {{
-  flex: 0 0 auto;
   border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-  border-radius: 7px; padding: 4px 7px; font-size: 10px; font-weight: 700;
-  cursor: pointer; white-space: nowrap;
+  border-radius: 7px; padding: 4px 2px; font-size: 9.2px; font-weight: 700;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center;
 }}
 .mbtn.on {{ background: rgba(56, 189, 248, 0.18); border-color: #38bdf8; color: #e0f2fe; }}
 .mbtn.safe.on {{ background: rgba(16, 185, 129, 0.18); border-color: #10b981; color: #d1fae5; }}
@@ -1495,19 +1509,29 @@ function openModal(card, runTs) {{
   const fwd = (card.segments && card.segments.forward) || [];
   const rev = (card.segments && card.segments.reverse) || [];
   if (fwd.length) {{
-    segHtml += `<div style="margin-top:3px"><span class="box-label">Туда:</span>` + fwd.map((s) =>
-      `<div>${{esc(s.dep_date)}} <b>${{esc(s.dep_time)}}</b> ${{esc(s.dep_port)}} → ${{esc(s.arr_date)}} <b>${{esc(s.arr_time)}}</b> ${{esc(s.arr_port)}} · ${{esc(s.airline)}} ${{esc(s.flight_no)}}</div>`
-    ).join("") + `</div>`;
+    segHtml += `<div style="margin-top:3px"><span class="box-label">Туда:</span>` + fwd.map((s) => {{
+      const isApprox = s.dep_time === "уточнять";
+      const arrPart = isApprox ? `${{esc(s.arr_port)}}` : `${{esc(s.arr_date)}} <b>${{esc(s.arr_time)}}</b> ${{esc(s.arr_port)}}`;
+      const depPart = isApprox ? `${{esc(s.dep_date)}} ${{esc(s.dep_port)}}` : `${{esc(s.dep_date)}} <b>${{esc(s.dep_time)}}</b> ${{esc(s.dep_port)}}`;
+      return `<div>${{depPart}} → ${{arrPart}} · ${{esc(s.airline)}} ${{esc(s.flight_no)}}</div>`;
+    }}).join("") + `</div>`;
   }}
   if (rev.length) {{
-    segHtml += `<div style="margin-top:3px"><span class="box-label">Обратно:</span>` + rev.map((s) =>
-      `<div>${{esc(s.dep_date)}} <b>${{esc(s.dep_time)}}</b> ${{esc(s.dep_port)}} → ${{esc(s.arr_date)}} <b>${{esc(s.arr_time)}}</b> ${{esc(s.arr_port)}} · ${{esc(s.airline)}} ${{esc(s.flight_no)}}</div>`
-    ).join("") + `</div>`;
+    segHtml += `<div style="margin-top:3px"><span class="box-label">Обратно:</span>` + rev.map((s) => {{
+      const isApprox = s.dep_time === "уточнять";
+      const depPart = isApprox ? `${{esc(s.dep_date)}} ${{esc(s.dep_port)}}` : `${{esc(s.dep_date)}} <b>${{esc(s.dep_time)}}</b> ${{esc(s.dep_port)}}`;
+      const arrPart = isApprox ? `${{esc(s.arr_port)}}` : `${{esc(s.arr_date)}} <b>${{esc(s.arr_time)}}</b> ${{esc(s.arr_port)}}`;
+      return `<div>${{depPart}} → ${{arrPart}} · ${{esc(s.airline)}} ${{esc(s.flight_no)}}</div>`;
+    }}).join("") + `</div>`;
+  }}
+  if (card.source === "diy_combo") {{
+    segHtml += `<div style="margin-top:4px;font-size:10.5px;color:#94a3b8">ℹ️ Заезд в отель посчитан с +1 дня (под ночной вылет). Если выбран утренний рейс с прилётом вечером в день вылета — может понадобиться +1 ночь отеля (~2–3 тыс. ₽).</div>`;
   }}
 
   let actions = "";
   if (card.source === "diy_combo") {{
-    if (card.aviasales_url) actions += `<a class="act-btn act-primary" href="${{esc(card.aviasales_url)}}" target="_blank" rel="noopener">✈️ Авиа (5 чел) ↗</a>`;
+    if (card.aviasales_url) actions += `<a class="act-btn act-primary" href="${{esc(card.aviasales_url)}}" target="_blank" rel="noopener">✈️ Aviasales (5) ↗</a>`;
+    if (card.trip_flights_url) actions += `<a class="act-btn act-primary" href="${{esc(card.trip_flights_url)}}" target="_blank" rel="noopener">✈️ Авиа Trip.com ↗</a>`;
     if (card.aviasales_url_bag) actions += `<a class="act-btn act-emerald" href="${{esc(card.aviasales_url_bag)}}" target="_blank" rel="noopener">🧳 2 с баг. ↗</a>`;
     if (card.aviasales_url_nobag) actions += `<a class="act-btn act-emerald" href="${{esc(card.aviasales_url_nobag)}}" target="_blank" rel="noopener">🎒 3 без баг. ↗</a>`;
     if (card.trip_url_room1) actions += `<a class="act-btn act-violet" href="${{esc(card.trip_url_room1)}}" target="_blank" rel="noopener">🏨 Отель №1 ↗</a>`;
