@@ -371,24 +371,34 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
             "is_rt": is_rt,
         }
 
-    # 1) Единые рейсы туда-обратно (one_way=false)
-    modes = [False, True] if max_stops > 0 else [True]
-    for is_direct in modes:
+    # 1) Единые рейсы туда-обратно (one_way=false):
+    # запрашиваем и без фильтра return_date (не пропускает прямые), и с return_date_min/max (не обрезается лимитом выдачи)
+    ret_min = d_from + timedelta(days=n_from + 1)
+    ret_max = d_to + timedelta(days=n_to + 1)
+    rt_queries = [(False, False), (False, True)] if max_stops > 0 else [(True, False)]
+    if max_stops > 0:
+        rt_queries.append((True, False))
+
+    for is_direct, use_ret_window in rt_queries:
         if delay > 0:
-            time.sleep(delay * 0.4)
+            time.sleep(delay * 0.25)
+        params = {
+            "origin": origin_iata,
+            "destination": dest_iata,
+            "depart_date_min": d_from.isoformat(),
+            "depart_date_max": d_to.isoformat(),
+            "one_way": "false",
+            "currency": "rub",
+            "market": "ru",
+            "direct": "true" if is_direct else "false",
+        }
+        if use_ret_window:
+            params["return_date_min"] = ret_min.isoformat()
+            params["return_date_max"] = ret_max.isoformat()
         try:
             r = session.get(
                 C.AVIASALES_PRICE_MATRIX_URL,
-                params={
-                    "origin": origin_iata,
-                    "destination": dest_iata,
-                    "depart_date_min": d_from.isoformat(),
-                    "depart_date_max": d_to.isoformat(),
-                    "one_way": "false",
-                    "currency": "rub",
-                    "market": "ru",
-                    "direct": "true" if is_direct else "false",
-                },
+                params=params,
                 headers=C.HTTP_HEADERS,
                 timeout=18,
             )
@@ -412,8 +422,6 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
             _register_candidate(dep_iso, ret_iso, float(val), s_fwd, s_rev, is_rt=True)
 
     # 2) Перекрёстный перебор дат через one_way=true (туда + обратно) — закрывает пробелы в кэше RT
-    ret_min = d_from + timedelta(days=n_from)
-    ret_max = d_to + timedelta(days=n_to + 1)
     ow_out, ow_ret = [], []
     try:
         if delay > 0:
@@ -642,8 +650,15 @@ def collect_flights(settings):
             except Exception as e:
                 print(f"[Aviasales] Ошибка потока: {e}")
 
+    prefer_single = bool(settings.get("prefer_single_ticket", True))
     for cn in countries:
-        by_country[cn].sort(key=lambda x: (x["flight_price_rub"], x["stops"]))
+        if prefer_single:
+            by_country[cn].sort(key=lambda x: (
+                x["flight_price_rub"] + (0 if x.get("is_roundtrip_ticket", True) else 8000) + x["stops"] * 3000,
+                x["flight_price_rub"],
+            ))
+        else:
+            by_country[cn].sort(key=lambda x: (x["flight_price_rub"], x["stops"]))
         print(f"  [Aviasales] {cn}: найдено {len(by_country[cn])} вариантов рейсов")
     return by_country
 
@@ -1159,9 +1174,17 @@ def collect_hotels_and_combos(settings, flights_by_country):
         all_hotels = hotels_by_country.get(cn) or []
         print(f"  [Trip.com] {cn}: прошло фильтры {len(all_hotels)} отельных предложений")
 
-        # Группируем все найденные рейсы по городу вылета
+        # Группируем все найденные рейсы по городу вылета (сохраняя приоритет единого билета)
+        prefer_single = bool(settings.get("prefer_single_ticket", True))
+        if prefer_single:
+            ordered_flights = sorted(all_flights, key=lambda x: (
+                x["flight_price_rub"] + (0 if x.get("is_roundtrip_ticket", True) else 8000) + x["stops"] * 3000,
+                x["flight_price_rub"],
+            ))
+        else:
+            ordered_flights = sorted(all_flights, key=lambda x: (x["flight_price_rub"], x["stops"]))
         flights_by_city = {}
-        for f in sorted(all_flights, key=lambda x: (x["flight_price_rub"], x["stops"])):
+        for f in ordered_flights:
             flights_by_city.setdefault(f["departure_city"], []).append(f)
 
         # 1) Авиа отдельно: 5 самых выгодных городов × по 3 лучших рейса в каждом
