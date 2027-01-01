@@ -1079,9 +1079,19 @@ table.htbl tr:active {{ background: var(--surface-2); }}
   gap: 4px;
 }}
 .act-avia {{ background: #0284c7; color: #fff; }}
+.act-avia-bag {{ background: #0369a1; color: #e0f2fe; border: 1px solid rgba(56,189,248,0.4); }}
+.act-avia-nobag {{ background: #1e293b; color: #bae6fd; border: 1px solid rgba(56,189,248,0.35); }}
 .act-trip {{ background: #059669; color: #fff; }}
 .act-trip2 {{ background: #047857; color: #fff; }}
 .act-map {{ background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }}
+.sheet-note {{
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.35;
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(148,163,184,0.22);
+}}
 
 .toast {{
   position: fixed;
@@ -1282,9 +1292,28 @@ table.htbl tr:active {{ background: var(--surface-2); }}
             <input type="number" min="1" max="24" step="1" class="finput" id="setMaxLayover">
           </div>
         </div>
+        <div>
+          <div class="slabel">Мин. багаж на семью (шт. × 23 кг туда-обратно)</div>
+          <div class="chips" id="bagPresetChips"></div>
+          <div class="fgrid" style="margin-top:5px">
+            <div>
+              <div class="slabel">Кол-во багажа (шт.)</div>
+              <input type="number" min="0" max="5" step="1" class="finput" id="setMinBags">
+            </div>
+            <div>
+              <div class="slabel">1 багаж туда-обр. (₽)</div>
+              <input type="number" min="0" max="30000" step="500" class="finput" id="setBagPrice">
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="slabel">Поправка цены на 5 мест (%) — рост тарифа на группу</div>
+          <div class="chips" id="markupPresetChips"></div>
+          <input type="number" min="0" max="60" step="1" class="finput" id="setGroupMarkup" style="margin-top:5px">
+        </div>
         <label class="toggle-row">
-          <span>Учитывать проверку багажа</span>
-          <input type="checkbox" id="setCheckBaggage">
+          <span>Приоритет единому билету (1 авиакомпания)</span>
+          <input type="checkbox" id="setPreferSingle">
         </label>
         <div class="fgrid3">
           <div>
@@ -1660,13 +1689,14 @@ function renderDashboard(rebuildChart) {{
     let line2 = "";
     if (mode === "flights") {{
       const st = item.stops === 0 ? "Прямой" : `${{item.stops}} перес.`;
+      const bg = item.baggage_pieces > 0 ? `<span class="htag">🧳${{item.baggage_pieces}}б</span>` : "";
       line1 = `<span class="cbadge">${{esc(SHORT_CN[cn] || cn)}}</span>
                <span class="hprice">${{fmtRub(pr)}}</span>
                <span class="hcity">${{esc(item.departure_city)}} (${{esc(item.origin_iata)}}) → ${{esc(item.arrival_airport)}}</span>
                <span class="hdates">${{shortIsoDate(item.depart_date)}}–${{shortIsoDate(item.return_date)}}</span>`;
       line2 = `<span class="hname">${{esc(item.arrival_airport_name || item.arrival_airport)}} · ${{esc(item.airlines || "Aviasales")}}</span>
                <span class="htag">✈️ ${{esc(st)}}</span>
-               <span class="htag">${{fmtRub(item.price_1adult_rub)}}/взр</span>`;
+               ${{bg}}`;
     }} else if (mode === "hotels") {{
       const st = item.hotel_stars ? `${{item.hotel_stars}}★` : "";
       const rt = item.is_new_hotel ? `<span class="hnew">новый</span>` : (item.hotel_rating > 0 ? `<span class="htag">★${{Number(item.hotel_rating).toFixed(1)}}</span>` : "");
@@ -1902,16 +1932,18 @@ function renderTablesView() {{
       let main = "", sub = "";
       if (mode === "flights") {{
         const st = it.stops === 0 ? "Прямой" : `${{it.stops}} перес.`;
+        const bg = it.baggage_pieces > 0 ? ` · 🧳${{it.baggage_pieces}}б` : "";
         main = `${{it.departure_city}} (${{it.origin_iata}}) → ${{it.arrival_airport}}`;
-        sub = `${{shortIsoDate(it.depart_date)}}–${{shortIsoDate(it.return_date)}} · ${{it.nights}}н · ${{st}} · ${{it.airlines || "Aviasales"}}`;
+        sub = `${{shortIsoDate(it.depart_date)}}–${{shortIsoDate(it.return_date)}} · ${{it.nights}}н · ${{st}}${{bg}} · ${{it.airlines || "Aviasales"}}`;
       }} else if (mode === "hotels") {{
         const rt = it.is_new_hotel ? "новый" : (it.hotel_rating > 0 ? `★${{Number(it.hotel_rating).toFixed(1)}}` : "");
         main = `${{it.hotel_name}} ${{it.hotel_stars ? it.hotel_stars + "★" : ""}}`;
         sub = `${{it.resort}} · ${{it.rooms_config}} · ${{it.meal_type}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км ${{rt}}`;
       }} else {{
         const fls = it.stops === 0 ? "прям" : `${{it.stops}}п`;
+        const bg = it.baggage_pieces > 0 ? ` · 🧳${{it.baggage_pieces}}б` : "";
         main = `${{it.hotel_name}} ${{it.hotel_stars ? it.hotel_stars + "★" : ""}}`;
-        sub = `${{it.origin_iata}}→${{it.arrival_airport}} (${{fls}}) · ${{it.resort}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км · Авиа ${{fmtK(it.flight_price_rub)}} + Отель ${{fmtK(it.hotel_price_rub)}}`;
+        sub = `${{it.origin_iata}}→${{it.arrival_airport}} (${{fls}}${{bg}}) · ${{shortIsoDate(it.depart_date)}} (${{it.nights}}н) · ${{it.resort}} · 🏖️${{it.beach_distance_m}}м · 🚗${{it.road_km}}км · Авиа ${{fmtK(it.flight_price_rub)}} + Отель ${{fmtK(it.hotel_price_rub)}}`;
       }}
 
       tr.innerHTML = `
@@ -2070,7 +2102,37 @@ function renderSettingsView() {{
   document.getElementById("setNightsTo").value = draftSettings.nights_to ?? 14;
   document.getElementById("setMaxStops").value = String(draftSettings.max_stops ?? 2);
   document.getElementById("setMaxLayover").value = draftSettings.max_layover_hours ?? 8;
-  document.getElementById("setCheckBaggage").checked = draftSettings.check_baggage !== false;
+
+  // Багаж (шт. × 23 кг) и цена чемодана
+  const bagWrap = document.getElementById("bagPresetChips");
+  bagWrap.innerHTML = "";
+  const curBags = Number(draftSettings.min_baggage_pieces ?? 2);
+  [0, 1, 2, 3, 5].forEach((n) => {{
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip" + (curBags === n ? " on" : "");
+    b.textContent = n === 0 ? "0 (ручн.)" : `${{n}} баг.`;
+    b.onclick = () => {{ draftSettings.min_baggage_pieces = n; draftSettings.check_baggage = n > 0; renderSettingsView(); }};
+    bagWrap.appendChild(b);
+  }});
+  document.getElementById("setMinBags").value = curBags;
+  document.getElementById("setBagPrice").value = draftSettings.baggage_price_rub ?? 6000;
+
+  // Поправка на 5 мест (%)
+  const mkWrap = document.getElementById("markupPresetChips");
+  mkWrap.innerHTML = "";
+  const curMk = Number(draftSettings.group_fare_markup_pct ?? 20);
+  [0, 15, 20, 25].forEach((pct) => {{
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip" + (curMk === pct ? " on" : "");
+    b.textContent = pct === 0 ? "0%" : `+${{pct}}%`;
+    b.onclick = () => {{ draftSettings.group_fare_markup_pct = pct; renderSettingsView(); }};
+    mkWrap.appendChild(b);
+  }});
+  document.getElementById("setGroupMarkup").value = curMk;
+  document.getElementById("setPreferSingle").checked = draftSettings.prefer_single_ticket !== false;
+
   document.getElementById("setFam1").value = draftSettings.family_1room || "2:7,13,15";
   document.getElementById("setFamR1").value = draftSettings.family_room1 || "1:7,13";
   document.getElementById("setFamR2").value = draftSettings.family_room2 || "1:15";
@@ -2191,7 +2253,12 @@ function syncInputsToDraft() {{
   draftSettings.nights_to = Math.max(draftSettings.nights_from, parseInt(document.getElementById("setNightsTo").value, 10) || 14);
   draftSettings.max_stops = parseInt(document.getElementById("setMaxStops").value, 10);
   draftSettings.max_layover_hours = parseFloat(document.getElementById("setMaxLayover").value) || 8;
-  draftSettings.check_baggage = document.getElementById("setCheckBaggage").checked;
+  const bags = Math.max(0, Math.min(5, parseInt(document.getElementById("setMinBags").value, 10) || 0));
+  draftSettings.min_baggage_pieces = bags;
+  draftSettings.check_baggage = bags > 0;
+  draftSettings.baggage_price_rub = Math.max(0, parseInt(document.getElementById("setBagPrice").value, 10) || 0);
+  draftSettings.group_fare_markup_pct = Math.max(0, Math.min(60, parseInt(document.getElementById("setGroupMarkup").value, 10) || 0));
+  draftSettings.prefer_single_ticket = document.getElementById("setPreferSingle").checked;
   draftSettings.family_1room = document.getElementById("setFam1").value.trim();
   draftSettings.family_room1 = document.getElementById("setFamR1").value.trim();
   draftSettings.family_room2 = document.getElementById("setFamR2").value.trim();
@@ -2201,6 +2268,8 @@ document.getElementById("setMinRating").addEventListener("change", syncInputsToD
 document.getElementById("setAllowUnrated").addEventListener("change", syncInputsToDraft);
 document.getElementById("setMaxRoadKm").addEventListener("change", () => {{ syncInputsToDraft(); renderSettingsView(); }});
 document.getElementById("setMaxBeachM").addEventListener("change", () => {{ syncInputsToDraft(); renderSettingsView(); }});
+document.getElementById("setMinBags").addEventListener("change", () => {{ syncInputsToDraft(); renderSettingsView(); }});
+document.getElementById("setGroupMarkup").addEventListener("change", () => {{ syncInputsToDraft(); renderSettingsView(); }});
 
 document.getElementById("clearTokenBtn").addEventListener("click", () => {{
   localStorage.removeItem(TOKEN_KEY);
@@ -2324,22 +2393,31 @@ function openModal(card, mode, runTs) {{
     ? `${{card.country}} · Перелёт туда-обратно`
     : `${{card.country}} · ${{card.resort || ""}}${{card.is_new_hotel ? " · новый (без рейтинга)" : (card.hotel_rating > 0 ? " · рейтинг " + Number(card.hotel_rating).toFixed(1) + "/10" : "")}}`;
 
+  const bagCnt = Number(card.baggage_pieces ?? 0);
   const priceBig = isCombo
     ? (card.price_breakdown || fmtRub(card.total_price_rub))
-    : (isFlight ? `Авиа (5 чел.): ${{fmtRub(card.flight_price_rub)}}` : `Отель (${{card.rooms_config}}): ${{fmtRub(card.hotel_price_rub)}}`);
+    : (isFlight
+      ? `Авиа (5 чел.${{bagCnt > 0 ? ", " + bagCnt + " баг." : ""}}): ${{fmtRub(card.flight_price_rub)}}`
+      : `Отель (${{card.rooms_config}}): ${{fmtRub(card.hotel_price_rub)}}`);
 
   let flightBox = "";
   if (isCombo || isFlight) {{
     const stText = card.stops === 0 ? "Прямой рейс туда и обратно" : `До ${{card.stops}} пересадок (всего стыковок туда+обратно: ${{card.total_transfers ?? card.stops}})`;
+    const ticketType = card.is_roundtrip_ticket === false
+      ? "Составной туда+обратно (проверьте единый билет на Aviasales)"
+      : "Единый тариф туда-обратно";
+    const mkPct = card.group_markup_pct != null ? card.group_markup_pct : 20;
     const segs = card.segments || {{}};
     flightBox = `
       <div class="sheet-box">
         <div class="box-label">✈️ Авиарейс (Aviasales · RUB)</div>
         <div><b>${{esc(card.departure_city)}} (${{esc(card.origin_iata)}}) → ${{esc(card.arrival_airport)}}</b> · ${{esc(stText)}}</div>
+        <div style="color:#93c5fd;font-size:11px">${{esc(ticketType)}}</div>
         <div style="color:#cbd5e1;font-size:11.5px">${{esc(card.flight_breakdown || "")}}</div>
         <div style="color:#cbd5e1;font-size:11.5px">Багаж: ${{esc(card.baggage || "проверить на Aviasales")}}</div>
         ${{formatSegmentsHtml(segs.forward, "Туда")}}
         ${{formatSegmentsHtml(segs.reverse, "Обратно")}}
+        <div class="sheet-note">ℹ️ Расчёт учитывает поправку +${{mkPct}}% на 5 мест${{bagCnt > 0 ? " и " + bagCnt + " багажа по 23 кг" : ""}}. Точную цену и рейс одной авиакомпанией проверяйте по кнопкам Aviasales ниже.</div>
       </div>`;
   }}
 
@@ -2362,7 +2440,11 @@ function openModal(card, mode, runTs) {{
 
   const actions = [];
   if ((isCombo || isFlight) && card.aviasales_url) {{
-    actions.push(`<a class="act-btn act-avia" href="${{esc(card.aviasales_url)}}" target="_blank" rel="noopener">✈️ Aviasales ↗</a>`);
+    actions.push(`<a class="act-btn act-avia" href="${{esc(card.aviasales_url)}}" target="_blank" rel="noopener">✈️ Aviasales (5 чел.) ↗</a>`);
+  }}
+  if ((isCombo || isFlight) && card.aviasales_url_bag && card.aviasales_url_nobag) {{
+    actions.push(`<a class="act-btn act-avia-bag" href="${{esc(card.aviasales_url_bag)}}" target="_blank" rel="noopener">🧳 ${{bagCnt || 2}} чел. с багажом ↗</a>`);
+    actions.push(`<a class="act-btn act-avia-nobag" href="${{esc(card.aviasales_url_nobag)}}" target="_blank" rel="noopener">🎒 Остальные без баг. ↗</a>`);
   }}
   if ((isCombo || isHotel) && card.trip_url_room1) {{
     const lbl1 = card.trip_url_room2 ? "🏨 Trip.com №1 ↗" : "🏨 Trip.com ↗";

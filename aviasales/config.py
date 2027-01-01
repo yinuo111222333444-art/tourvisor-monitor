@@ -440,7 +440,11 @@ DEFAULT_SETTINGS = {
     "family_1room": "2:7,13,15",
     "family_room1": "1:7,13",
     "family_room2": "1:15",
-    "child_fare_ratio": 0.85,
+    "child_fare_ratio": 0.90,
+    "group_fare_markup_pct": 20,
+    "min_baggage_pieces": 2,
+    "baggage_price_rub": 6000,
+    "prefer_single_ticket": True,
     "country_filters": {
         "Вьетнам": {
             "airports": ["PQC", "SGN", "CXR", "DAD"],

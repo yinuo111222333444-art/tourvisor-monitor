@@ -188,15 +188,40 @@ def iso_to_ddmmyyyy(iso_str):
     return d.strftime("%d.%m.%Y")
 
 
-def build_aviasales_url(origin_iata, dest_iata, depart_iso, return_iso, pax):
-    """Строит рабочую ссылку поиска Aviasales.ru с точными датами и составом семьи (5 чел.)."""
+def _pax_code(a, ch=0, inf=0):
+    if inf > 0:
+        return f"{a}{ch}{inf}"
+    if ch > 0:
+        return f"{a}{ch}"
+    return f"{a}"
+
+
+def build_aviasales_url(origin_iata, dest_iata, depart_iso, return_iso, pax, with_baggage=False):
+    """Строит рабочую ссылку поиска Aviasales.ru с точными датами и составом семьи."""
     d1 = iso_to_ddmm(depart_iso)
     d2 = iso_to_ddmm(return_iso)
-    a = pax["avia_adults"]
-    ch = pax["avia_children"]
-    inf = pax["avia_infants"]
-    pax_code = f"{a}{ch}{inf}" if inf > 0 else (f"{a}{ch}" if ch > 0 else f"{a}")
-    return f"https://www.aviasales.ru/search/{origin_iata}{d1}{dest_iata}{d2}{pax_code}"
+    code = _pax_code(pax["avia_adults"], pax["avia_children"], pax["avia_infants"])
+    qs = "?baggage=1" if with_baggage else ""
+    return f"https://www.aviasales.ru/search/{origin_iata}{d1}{dest_iata}{d2}{code}{qs}"
+
+
+def build_aviasales_split_urls(origin_iata, dest_iata, depart_iso, return_iso, pax, bag_pieces):
+    """Строит пару ссылок Aviasales для покупки N билетов с багажом + остальных без багажа (экономия на багаже)."""
+    total = pax["total_pax"]
+    if bag_pieces <= 0 or bag_pieces >= total:
+        return "", ""
+    d1 = iso_to_ddmm(depart_iso)
+    d2 = iso_to_ddmm(return_iso)
+    bag_a = min(pax["avia_adults"], bag_pieces)
+    bag_ch = max(0, min(pax["avia_children"], bag_pieces - bag_a))
+    rem_a = pax["avia_adults"] - bag_a
+    rem_ch = pax["avia_children"] - bag_ch
+    rem_inf = pax["avia_infants"]
+    if bag_a <= 0 or (rem_a <= 0 and (rem_ch > 0 or rem_inf > 0)):
+        return "", ""
+    url_bag = f"https://www.aviasales.ru/search/{origin_iata}{d1}{dest_iata}{d2}{_pax_code(bag_a, bag_ch, 0)}?baggage=1"
+    url_nobag = f"https://www.aviasales.ru/search/{origin_iata}{d1}{dest_iata}{d2}{_pax_code(rem_a, rem_ch, rem_inf)}"
+    return url_bag, url_nobag
 
 
 def build_trip_hotel_url(hotel_id, city_id, checkin_iso, checkout_iso, adults, child_ages, rooms=1, with_breakfast=False):
@@ -229,31 +254,49 @@ def build_maps_url(lat, lon, hotel_name="", resort=""):
 # Направление 1: Авиарейсы (Aviasales в RUB)
 # ---------------------------------------------------------------------------
 
-def _calc_family_flight_price(price_1adult, pax, child_ratio):
-    """Рассчитывает стоимость перелёта туда-обратно для всей семьи в RUB."""
+def _calc_family_flight_price(price_1adult, pax, child_ratio, group_markup_pct=20, bag_pieces=2, bag_price_rub=6000):
+    """Рассчитывает реалистичную стоимость перелёта туда-обратно на всю семью в RUB с учётом:
+    - детских/подростковых тарифов (12+ как взрослый, 2–11 с коэффициентом child_ratio);
+    - поправки на групповое бронирование (5 мест одновременно часто переходят в более высокий тарифный класс);
+    - минимального количества мест багажа 23 кг (по умолчанию 2 чемодана на семью из 5 человек).
+    """
     a_cnt = pax["avia_adults"]
     c_cnt = pax["avia_children"]
     i_cnt = pax["avia_infants"]
-    a_sum = a_cnt * price_1adult
-    c_sum = int(round(c_cnt * price_1adult * child_ratio))
-    i_sum = int(round(i_cnt * price_1adult * 0.15))
-    total = int(round(a_sum + c_sum + i_sum))
-    parts = [f"{a_cnt} взр(12+) × {fmt_rub(price_1adult)}"]
-    if c_cnt:
-        parts.append(f"{c_cnt} реб(2–11) × {fmt_rub(int(round(price_1adult * child_ratio)))}")
-    if i_cnt:
-        parts.append(f"{i_cnt} мл × {fmt_rub(int(round(price_1adult * 0.15)))}")
-    return total, " + ".join(parts)
+    base_raw = int(round(
+        a_cnt * price_1adult
+        + c_cnt * price_1adult * child_ratio
+        + i_cnt * price_1adult * 0.15
+    ))
+    mult = 1.0 + max(0.0, float(group_markup_pct)) / 100.0
+    base_5pax = int(round(base_raw * mult))
+    bag_cnt = max(0, int(bag_pieces))
+    bag_extra = bag_cnt * max(0, int(bag_price_rub))
+    total = base_5pax + bag_extra
+
+    parts = [f"кэш 1 взр. {fmt_rub(price_1adult)} × {pax['total_pax']} чел."]
+    if group_markup_pct:
+        parts.append(f"+{int(round(group_markup_pct))}% за {pax['total_pax']} мест")
+    if bag_cnt > 0 and bag_extra > 0:
+        parts.append(f"+ {bag_cnt} баг. ({fmt_rub(bag_extra)})")
+    return total, base_5pax, bag_extra, " ".join(parts)
 
 
 def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, pax, session):
-    """Собирает авиарейсы Aviasales для одной пары (город вылета -> целевой аэропорт)."""
+    """Собирает авиарейсы Aviasales для пары (город вылета -> аэропорт прилёта):
+    1) Единые билеты туда-обратно (one_way=false, direct=false и direct=true);
+    2) Перекрёстный перебор всех дат в окне по one_way=true (туда + обратно) для дат, где нет кэша RT.
+    """
     d_from = C.parse_ddmmyyyy(settings["date_from"])
     d_to = C.parse_ddmmyyyy(settings["date_to"])
     n_from = int(settings["nights_from"])
     n_to = int(settings["nights_to"])
     max_stops = int(settings.get("max_stops", 2))
-    child_ratio = float(settings.get("child_fare_ratio", 0.85))
+    child_ratio = float(settings.get("child_fare_ratio", 0.90))
+    group_markup_pct = float(settings.get("group_fare_markup_pct", 20))
+    bag_pieces = int(settings.get("min_baggage_pieces", 2))
+    bag_price_rub = int(settings.get("baggage_price_rub", 6000))
+    prefer_single = bool(settings.get("prefer_single_ticket", True))
     delay = float(settings.get("request_delay_sec", 0.35))
 
     # Опциональное обогащение из Travelpayouts v3, если задан токен AVIASALES_TOKEN
@@ -285,26 +328,70 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
         except Exception:
             pass
 
-    results = []
-    seen_keys = set()
+    # Собираем сырые кандидаты: (dep_iso, ret_iso, price_1, stops_fwd, stops_rev, is_roundtrip)
+    raw_candidates = {}
 
-    # Запрашиваем и общую матрицу, и прямые рейсы (direct=true)
+    def _register_candidate(dep_iso, ret_iso, price_1, stops_fwd, stops_rev, is_rt):
+        try:
+            dep_d = date.fromisoformat(dep_iso)
+            ret_d = date.fromisoformat(ret_iso)
+        except Exception:
+            return
+        if dep_d < d_from or dep_d > d_to:
+            return
+        trip_days = (ret_d - dep_d).days
+        hotel_nights = trip_days - 1
+        if not (n_from <= hotel_nights <= n_to):
+            return
+        stops_per_leg = max(stops_fwd, stops_rev)
+        if stops_per_leg > max_stops:
+            return
+
+        key = (dep_iso, ret_iso)
+        prev = raw_candidates.get(key)
+        # Если уже есть единый RT билет на эти даты, не заменяем его составным one-way,
+        # а среди одного типа выбираем более дешёвый или с меньшим числом пересадок
+        if prev:
+            if prev["is_rt"] and not is_rt:
+                return
+            if prev["is_rt"] == is_rt:
+                if (price_1, stops_per_leg) >= (prev["price_1"], prev["stops_per_leg"]):
+                    return
+        raw_candidates[key] = {
+            "dep_iso": dep_iso,
+            "ret_iso": ret_iso,
+            "dep_d": dep_d,
+            "ret_d": ret_d,
+            "trip_days": trip_days,
+            "price_1": int(round(price_1)),
+            "stops_fwd": stops_fwd,
+            "stops_rev": stops_rev,
+            "stops_per_leg": stops_per_leg,
+            "total_transfers": stops_fwd + stops_rev,
+            "is_rt": is_rt,
+        }
+
+    # 1) Единые рейсы туда-обратно (one_way=false)
     modes = [False, True] if max_stops > 0 else [True]
     for is_direct in modes:
         if delay > 0:
-            time.sleep(delay * 0.5)
-        params = {
-            "origin": origin_iata,
-            "destination": dest_iata,
-            "depart_date_min": d_from.isoformat(),
-            "depart_date_max": d_to.isoformat(),
-            "one_way": "false",
-            "currency": "rub",
-            "market": "ru",
-            "direct": "true" if is_direct else "false",
-        }
+            time.sleep(delay * 0.4)
         try:
-            r = session.get(C.AVIASALES_PRICE_MATRIX_URL, params=params, headers=C.HTTP_HEADERS, timeout=18)
+            r = session.get(
+                C.AVIASALES_PRICE_MATRIX_URL,
+                params={
+                    "origin": origin_iata,
+                    "destination": dest_iata,
+                    "depart_date_min": d_from.isoformat(),
+                    "depart_date_max": d_to.isoformat(),
+                    "one_way": "false",
+                    "currency": "rub",
+                    "market": "ru",
+                    "direct": "true" if is_direct else "false",
+                },
+                headers=C.HTTP_HEADERS,
+                timeout=18,
+            )
             if r.status_code != 200:
                 continue
             arr = r.json()
@@ -319,121 +406,202 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
             val = row.get("value")
             if not dep_iso or not ret_iso or not val:
                 continue
-            try:
-                dep_d = date.fromisoformat(dep_iso)
-                ret_d = date.fromisoformat(ret_iso)
-                price_1 = int(round(float(val)))
-            except Exception:
-                continue
+            raw_ch = int(row.get("number_of_changes") or 0)
+            s_fwd = 0 if raw_ch == 0 else (raw_ch // 2 if raw_ch > 1 else 1)
+            s_rev = 0 if raw_ch == 0 else (raw_ch - s_fwd)
+            _register_candidate(dep_iso, ret_iso, float(val), s_fwd, s_rev, is_rt=True)
 
-            # Строгая проверка окна дат вылета и длительности (nights_from..nights_to)
-            if dep_d < d_from or dep_d > d_to:
-                continue
-            # Ночной перелёт в Азию (+1 день прилёта): количество ночей в отеле = trip_days - 1,
-            # допускаем trip_days в диапазоне [n_from, n_to + 1] (чтобы ночей в отеле было в [n_from-1..n_to] или [n_from..n_to])
-            trip_days = (ret_d - dep_d).days
-            hotel_nights = trip_days - 1
-            if hotel_nights < n_from or hotel_nights > n_to:
-                # Также допускаем, если trip_days ровно в [n_from, n_to] и дневной перелёт
-                if not (n_from <= trip_days <= n_to):
-                    continue
-                hotel_nights = max(n_from, min(n_to, trip_days - 1))
+    # 2) Перекрёстный перебор дат через one_way=true (туда + обратно) — закрывает пробелы в кэше RT
+    ret_min = d_from + timedelta(days=n_from)
+    ret_max = d_to + timedelta(days=n_to + 1)
+    ow_out, ow_ret = [], []
+    try:
+        if delay > 0:
+            time.sleep(delay * 0.3)
+        r_out = session.get(
+            C.AVIASALES_PRICE_MATRIX_URL,
+            params={
+                "origin": origin_iata,
+                "destination": dest_iata,
+                "depart_date_min": d_from.isoformat(),
+                "depart_date_max": d_to.isoformat(),
+                "one_way": "true",
+                "currency": "rub",
+                "market": "ru",
+                "direct": "true" if max_stops == 0 else "false",
+            },
+            headers=C.HTTP_HEADERS,
+            timeout=15,
+        )
+        if r_out.status_code == 200 and isinstance(r_out.json(), list):
+            ow_out = r_out.json()
+    except Exception:
+        pass
 
-            # В explore-api number_of_changes при one_way=false — суммарные пересадки туда+обратно
-            raw_changes = int(row.get("number_of_changes") or 0)
-            stops_per_leg = 0 if raw_changes == 0 else math.ceil(raw_changes / 2)
-            if stops_per_leg > max_stops:
-                continue
-
-            dedup_key = (origin_iata, dest_iata, dep_iso, ret_iso, stops_per_leg)
-            if dedup_key in seen_keys:
-                continue
-            seen_keys.add(dedup_key)
-
-            total_rub, pax_breakdown = _calc_family_flight_price(price_1, pax, child_ratio)
-            checkin_d = dep_d + timedelta(days=1)
-            checkout_d = ret_d
-            actual_hotel_nights = max(1, (checkout_d - checkin_d).days)
-
-            # Обогащение из Travelpayouts v3 если доступно
-            tp_hit = tp_map.get((dep_iso, ret_iso))
-            airline_code = (tp_hit or {}).get("airline", "")
-            airline_name = C.AIRLINES_RU.get(airline_code, airline_code) if airline_code else "По тарифу Aviasales"
-            flight_no = f"{airline_code}{(tp_hit or {}).get('flight_number', '')}".strip()
-            dep_time = str((tp_hit or {}).get("departure_at") or "")[11:16] or "уточнять"
-            ret_time = str((tp_hit or {}).get("return_at") or "")[11:16] or "уточнять"
-            dur_to_h = round(((tp_hit or {}).get("duration_to") or 0) / 60.0, 1) if tp_hit else None
-            dur_back_h = round(((tp_hit or {}).get("duration_back") or 0) / 60.0, 1) if tp_hit else None
-
-            stops_fwd = 0 if raw_changes == 0 else (raw_changes // 2 if raw_changes > 1 else 1)
-            stops_rev = 0 if raw_changes == 0 else (raw_changes - stops_fwd)
-
-            segments = {
-                "forward": [
-                    {
-                        "dep_date": iso_to_ddmmyyyy(dep_iso),
-                        "dep_time": dep_time,
-                        "dep_port": origin_iata,
-                        "arr_date": iso_to_ddmmyyyy(checkin_d.isoformat()),
-                        "arr_time": "+1 дн." if dep_time == "уточнять" else "",
-                        "arr_port": dest_iata,
-                        "airline": airline_name,
-                        "flight_no": flight_no,
-                        "stops": stops_fwd,
-                        "duration_h": dur_to_h,
-                    }
-                ],
-                "reverse": [
-                    {
-                        "dep_date": iso_to_ddmmyyyy(ret_iso),
-                        "dep_time": ret_time,
-                        "dep_port": dest_iata,
-                        "arr_date": iso_to_ddmmyyyy(ret_iso),
-                        "arr_time": "",
-                        "arr_port": origin_iata,
-                        "airline": airline_name,
-                        "flight_no": "",
-                        "stops": stops_rev,
-                        "duration_h": dur_back_h,
-                    }
-                ],
-            }
-
-            baggage_text = (
-                "Проверить багаж на Aviasales (базовый тариф / с багажом на выбор)"
-                if settings.get("check_baggage", True)
-                else "По тарифу авиакомпании"
+    if ow_out:
+        try:
+            r_ret = session.get(
+                C.AVIASALES_PRICE_MATRIX_URL,
+                params={
+                    "origin": dest_iata,
+                    "destination": origin_iata,
+                    "depart_date_min": ret_min.isoformat(),
+                    "depart_date_max": ret_max.isoformat(),
+                    "one_way": "true",
+                    "currency": "rub",
+                    "market": "ru",
+                    "direct": "true" if max_stops == 0 else "false",
+                },
+                headers=C.HTTP_HEADERS,
+                timeout=15,
             )
-            ap_name = C.ALL_AIRPORT_META[dest_iata]["name"]
+            if r_ret.status_code == 200 and isinstance(r_ret.json(), list):
+                ow_ret = r_ret.json()
+        except Exception:
+            pass
 
-            results.append({
-                "country": country,
-                "departure_city": city_name,
-                "origin_iata": origin_iata,
-                "arrival_airport": dest_iata,
-                "arrival_airport_name": ap_name,
-                "depart_date": dep_iso,
-                "return_date": ret_iso,
-                "checkin_date": checkin_d.isoformat(),
-                "checkout_date": checkout_d.isoformat(),
-                "trip_days": trip_days,
-                "nights": actual_hotel_nights,
-                "price_1adult_rub": price_1,
-                "flight_price_rub": total_rub,
-                "total_price_rub": total_rub,
-                "flight_breakdown": pax_breakdown,
-                "price_breakdown": f"Авиа: {fmt_rub(total_rub)} ({pax_breakdown})",
-                "stops": stops_per_leg,
-                "total_transfers": raw_changes,
-                "max_layover_hours": None,
-                "airlines": airline_name,
-                "baggage": baggage_text,
-                "segments": segments,
-                "aviasales_url": build_aviasales_url(origin_iata, dest_iata, dep_iso, ret_iso, pax),
-                "source": "travelpayouts_v3" if tp_hit else "aviasales_explore",
-            })
+    for o in ow_out:
+        d1 = str(o.get("depart_date") or "")[:10]
+        v1 = o.get("value")
+        s1 = int(o.get("number_of_changes") or 0)
+        if not d1 or not v1 or s1 > max_stops:
+            continue
+        for b in ow_ret:
+            d2 = str(b.get("depart_date") or "")[:10]
+            v2 = b.get("value")
+            s2 = int(b.get("number_of_changes") or 0)
+            if not d2 or not v2 or s2 > max_stops:
+                continue
+            _register_candidate(d1, d2, float(v1) + float(v2), s1, s2, is_rt=False)
 
-    results.sort(key=lambda x: (x["flight_price_rub"], x["stops"]))
+    ap_name = C.ALL_AIRPORT_META[dest_iata]["name"]
+    results = []
+    for cand in raw_candidates.values():
+        dep_iso = cand["dep_iso"]
+        ret_iso = cand["ret_iso"]
+        dep_d = cand["dep_d"]
+        ret_d = cand["ret_d"]
+        price_1 = cand["price_1"]
+        stops_fwd = cand["stops_fwd"]
+        stops_rev = cand["stops_rev"]
+        stops_per_leg = cand["stops_per_leg"]
+        raw_changes = cand["total_transfers"]
+        is_rt = cand["is_rt"]
+
+        total_rub, base_5pax_rub, bag_extra_rub, pax_breakdown = _calc_family_flight_price(
+            price_1, pax, child_ratio,
+            group_markup_pct=group_markup_pct,
+            bag_pieces=bag_pieces,
+            bag_price_rub=bag_price_rub,
+        )
+        checkin_d = dep_d + timedelta(days=1)
+        checkout_d = ret_d
+        actual_hotel_nights = max(1, (checkout_d - checkin_d).days)
+
+        # Обогащение из Travelpayouts v3 если доступно
+        tp_hit = tp_map.get((dep_iso, ret_iso))
+        airline_code = (tp_hit or {}).get("airline", "")
+        airline_name = C.AIRLINES_RU.get(airline_code, airline_code) if airline_code else (
+            "Единый тариф (Aviasales)" if is_rt else "Составной туда+обратно (Aviasales)"
+        )
+        flight_no = f"{airline_code}{(tp_hit or {}).get('flight_number', '')}".strip()
+        dep_time = str((tp_hit or {}).get("departure_at") or "")[11:16] or "уточнять"
+        ret_time = str((tp_hit or {}).get("return_at") or "")[11:16] or "уточнять"
+        dur_to_h = round(((tp_hit or {}).get("duration_to") or 0) / 60.0, 1) if tp_hit else None
+        dur_back_h = round(((tp_hit or {}).get("duration_back") or 0) / 60.0, 1) if tp_hit else None
+
+        segments = {
+            "forward": [
+                {
+                    "dep_date": iso_to_ddmmyyyy(dep_iso),
+                    "dep_time": dep_time,
+                    "dep_port": origin_iata,
+                    "arr_date": iso_to_ddmmyyyy(checkin_d.isoformat()),
+                    "arr_time": "+1 дн." if dep_time == "уточнять" else "",
+                    "arr_port": dest_iata,
+                    "airline": airline_name,
+                    "flight_no": flight_no,
+                    "stops": stops_fwd,
+                    "duration_h": dur_to_h,
+                }
+            ],
+            "reverse": [
+                {
+                    "dep_date": iso_to_ddmmyyyy(ret_iso),
+                    "dep_time": ret_time,
+                    "dep_port": dest_iata,
+                    "arr_date": iso_to_ddmmyyyy(ret_iso),
+                    "arr_time": "",
+                    "arr_port": origin_iata,
+                    "airline": airline_name,
+                    "flight_no": "",
+                    "stops": stops_rev,
+                    "duration_h": dur_back_h,
+                }
+            ],
+        }
+
+        if bag_pieces > 0 and bag_pieces < pax["total_pax"]:
+            rem_pax = pax["total_pax"] - bag_pieces
+            baggage_text = (
+                f"Включено в расчёт: {bag_pieces} багажа по 23 кг (+{fmt_rub(bag_extra_rub)}). "
+                f"Для экономии можно купить {bag_pieces} бил. с багажом + {rem_pax} без багажа по кнопкам ниже."
+            )
+        elif bag_pieces >= pax["total_pax"]:
+            baggage_text = f"Включено в расчёт: {bag_pieces} багажа по 23 кг (+{fmt_rub(bag_extra_rub)}) — на всех пассажиров."
+        else:
+            baggage_text = "Только ручная кладь (0 багажа в расчёте)"
+
+        url_all = build_aviasales_url(
+            origin_iata, dest_iata, dep_iso, ret_iso, pax,
+            with_baggage=(bag_pieces >= pax["total_pax"]),
+        )
+        url_bag, url_nobag = build_aviasales_split_urls(
+            origin_iata, dest_iata, dep_iso, ret_iso, pax, bag_pieces
+        )
+
+        results.append({
+            "country": country,
+            "departure_city": city_name,
+            "origin_iata": origin_iata,
+            "arrival_airport": dest_iata,
+            "arrival_airport_name": ap_name,
+            "depart_date": dep_iso,
+            "return_date": ret_iso,
+            "checkin_date": checkin_d.isoformat(),
+            "checkout_date": checkout_d.isoformat(),
+            "trip_days": cand["trip_days"],
+            "nights": actual_hotel_nights,
+            "price_1adult_rub": price_1,
+            "base_5pax_rub": base_5pax_rub,
+            "baggage_pieces": bag_pieces,
+            "baggage_extra_rub": bag_extra_rub,
+            "group_markup_pct": int(round(group_markup_pct)),
+            "is_roundtrip_ticket": is_rt,
+            "flight_price_rub": total_rub,
+            "total_price_rub": total_rub,
+            "flight_breakdown": pax_breakdown,
+            "price_breakdown": f"Авиа (~{pax['total_pax']} чел., {bag_pieces} баг.): {fmt_rub(total_rub)}",
+            "stops": stops_per_leg,
+            "total_transfers": raw_changes,
+            "max_layover_hours": None,
+            "airlines": airline_name,
+            "baggage": baggage_text,
+            "segments": segments,
+            "aviasales_url": url_all,
+            "aviasales_url_bag": url_bag,
+            "aviasales_url_nobag": url_nobag,
+            "source": "travelpayouts_v3" if tp_hit else ("aviasales_rt" if is_rt else "aviasales_ow_pair"),
+        })
+
+    # Сортировка: цена + небольшой приоритет единым билетам и меньшему числу пересадок
+    if prefer_single:
+        results.sort(key=lambda x: (
+            x["flight_price_rub"] + (0 if x["is_roundtrip_ticket"] else 8000) + x["stops"] * 3000,
+            x["flight_price_rub"],
+        ))
+    else:
+        results.sort(key=lambda x: (x["flight_price_rub"], x["stops"]))
     return results
 
 
@@ -1105,6 +1273,11 @@ def collect_hotels_and_combos(settings, flights_by_country):
                         "flight_price_rub": f["flight_price_rub"],
                         "hotel_price_rub": h_price,
                         "price_1adult_rub": f["price_1adult_rub"],
+                        "base_5pax_rub": f.get("base_5pax_rub"),
+                        "baggage_pieces": f.get("baggage_pieces", 2),
+                        "baggage_extra_rub": f.get("baggage_extra_rub", 0),
+                        "group_markup_pct": f.get("group_markup_pct", 20),
+                        "is_roundtrip_ticket": f.get("is_roundtrip_ticket", True),
                         "price_breakdown": f"Авиа {fmt_rub(f['flight_price_rub'])} + Отель {fmt_rub(h_price)} = {fmt_rub(total)}",
                         "flight_breakdown": f["flight_breakdown"],
                         "hotel_breakdown": h["hotel_breakdown"],
@@ -1130,6 +1303,8 @@ def collect_hotels_and_combos(settings, flights_by_country):
                         "road_hours": h["road_hours"],
                         "road_source": h["road_source"],
                         "aviasales_url": f["aviasales_url"],
+                        "aviasales_url_bag": f.get("aviasales_url_bag", ""),
+                        "aviasales_url_nobag": f.get("aviasales_url_nobag", ""),
                         "trip_url_room1": u1,
                         "trip_url_room2": u2,
                         "maps_url": h["maps_url"],
