@@ -661,6 +661,7 @@ def _parse_flight_set(fset, pax_count=5, fallback_cleanprice=None):
     arr_port = (parsed_dirs["forward"][-1]["arr_port"] if parsed_dirs["forward"] else "").upper()
     rev_dep_port = (parsed_dirs["reverse"][0]["dep_port"] if parsed_dirs["reverse"] else "").upper()
     bag_text, bag_inc = _format_baggage(all_segs)
+    transit_ports, gulf_ports = _detect_gulf_transit(parsed_dirs, airlines)
 
     return {
         "stops": max_stops,
@@ -675,6 +676,9 @@ def _parse_flight_set(fset, pax_count=5, fallback_cleanprice=None):
         "segments": parsed_dirs,
         "arr_port": arr_port,
         "rev_dep_port": rev_dep_port,
+        "transit_ports": transit_ports,
+        "gulf_ports": gulf_ports,
+        "has_gulf_transit": bool(gulf_ports),
         "actual_price": actual_price,
         "actual_currency": actual_currency,
         "has_orig_currency": has_orig_currency,
@@ -683,12 +687,66 @@ def _parse_flight_set(fset, pax_count=5, fallback_cleanprice=None):
     }
 
 
+def _detect_gulf_transit(parsed_dirs, airlines):
+    """Определяет все промежуточные транзитные аэропорты и проверяет пересадку в Персидском заливе
+    (ОАЭ, Доха/Катар, Бахрейн, Кувейт, Оман, Саудовская Аравия и прилегающие хабы)."""
+    transit_ports = []
+    gulf_hits = []
+    for key in ("forward", "reverse"):
+        legs = parsed_dirs.get(key) or []
+        if len(legs) > 1:
+            for leg in legs[:-1]:
+                p = (leg.get("arr_port") or "").upper().strip()
+                if p and p not in transit_ports:
+                    transit_ports.append(p)
+            for leg in legs[1:]:
+                p = (leg.get("dep_port") or "").upper().strip()
+                if p and p not in transit_ports:
+                    transit_ports.append(p)
+        for leg in legs:
+            fn = (leg.get("flight_no") or "").upper().strip()
+            code2 = fn[:2]
+            if code2 in C.PERSIAN_GULF_AIRLINE_CODES and code2 not in gulf_hits:
+                gulf_hits.append(code2)
+
+    for p in transit_ports:
+        if p in C.PERSIAN_GULF_TRANSIT_AIRPORTS and p not in gulf_hits:
+            gulf_hits.append(p)
+
+    # Проверяем также названия авиакомпаний Персидского залива при наличии пересадок
+    if transit_ports:
+        al_low = " ".join(airlines or []).lower()
+        for mk in C.PERSIAN_GULF_AIRLINE_MARKERS:
+            if mk in al_low:
+                tag = mk.upper()
+                if not gulf_hits:
+                    gulf_hits.append(tag)
+                break
+
+    return transit_ports, gulf_hits
+
+
+def _is_gds_packager(op_name, reg_val):
+    """Отличает чистых GDS-сборщиков (PAC Group, Турплатформа и др.) от классических туроператоров
+    с пакетными чартерами/блоками и гарантиями ТО."""
+    op_low = (op_name or "").strip().lower()
+    if any(g in op_low for g in C.GDS_PACKAGER_OPERATORS):
+        return True
+    # Чартеры (reg=0) и блоки (reg=2) всегда считаем пакетными турами ТО
+    if int(reg_val or 0) != 1:
+        return False
+    # Для регулярных рейсов (reg=1) оставляем только классических туроператоров
+    return not any(cl in op_low for cl in C.CLASSIC_TOUR_OPERATORS)
+
+
 def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
-                        fallback_cleanprice=None, allowed_airports=None, pax_count=5):
+                        fallback_cleanprice=None, allowed_airports=None, pax_count=5,
+                        exclude_gulf=True):
     """Выбирает оптимальный комплект рейсов из defaultSet и extraSet с учётом:
     1) профильного аэропорта курорта (например, HKT для Пхукета, без BKK/USM),
-    2) лимитов пересадок и стыковки,
-    3) актуальной цены после загрузки рейсов."""
+    2) защиты от пересадок в странах Персидского залива (ОАЭ, Доха, Бахрейн, Кувейт, Оман и др.),
+    3) лимитов пересадок и стыковки,
+    4) актуальной цены после загрузки рейсов."""
     if not isinstance(fl_container, dict):
         return None, None
     raw_sets = []
@@ -724,6 +782,13 @@ def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
         ports_found = sorted({p["arr_port"] for p in parsed_all if p.get("arr_port")})
         return None, {**parsed_all[0], "reject_reason": "airport", "ports_found": ports_found}
 
+    if exclude_gulf:
+        safe_matched = [p for p in airport_matched if not p.get("has_gulf_transit")]
+        if not safe_matched:
+            g_found = sorted({g for p in airport_matched for g in (p.get("gulf_ports") or [])})
+            return None, {**airport_matched[0], "reject_reason": "gulf_transit", "gulf_found": g_found}
+        airport_matched = safe_matched
+
     valid = [p for p in airport_matched if p["stops"] <= max_stops and p["max_layover_hours"] <= max_layover]
     if valid:
         # Если задан preferred_key (для 2-го номера в связке), предпочитаем тот же рейс
@@ -740,14 +805,15 @@ def _select_best_flight(fl_container, max_stops, max_layover, preferred_key="",
         ))
         return valid[0], None
 
-    # Ни один комплект с правильным аэропортом не прошёл лимит пересадок/стыковки
+    # Ни один комплект с правильным аэропортом и безопасным транзитом не прошёл лимит пересадок/стыковки
     best_bad = min(airport_matched, key=lambda p: (p["stops"], p["max_layover_hours"]))
     return None, {**best_bad, "reject_reason": "layover"}
 
 
 def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key="",
                               timeout_sec=65, interval_sec=4, allowed_airports=None,
-                              is_gds=False, pax_count=5, fallback_det0_ok=False):
+                              is_gds=False, pax_count=5, fallback_det0_ok=False,
+                              exclude_gulf=True):
     """Полноценный polling modact.php?detailed=1 для одного tourid.
     ВАЖНО: никогда не доверяет кэш-цене из detailed=0 (там для GDS/PAC Group
     возвращается старая цена поиска без актуального авиатарифа!). Всегда дожидается
@@ -779,7 +845,8 @@ def fetch_single_tour_flights(net, tid, max_stops, max_layover, preferred_key=""
             fl_c = res.get("flights") or (data.get("tour") or {}).get("flights") or {}
             best, bad = _select_best_flight(
                 fl_c, max_stops, max_layover, preferred_key,
-                extract_clean(res), allowed_airports=allowed_airports, pax_count=pax_count,
+                extract_clean(res), allowed_airports=allowed_airports,
+                pax_count=pax_count, exclude_gulf=exclude_gulf,
             )
             if bad is not None and best is None:
                 if act_ok or attempt >= 3:
@@ -819,6 +886,9 @@ def build_country_candidates(country_name, country_id, cities, city_id_map, cach
     allow_unrated = bool(cf.get("allow_unrated", True))
     region_ids = set(C.resolve_region_ids(country_name, cf.get("regions") or []))
     max_beach_m = int(cfg.get("max_beach_m", 1000) or 0)
+    exclude_gds_packagers = bool(cfg.get("exclude_gds_packagers", True))
+    # Для Египта всегда отключаем чистых GDS-сборщиков — только классические ТО с гарантиями
+    strict_classic_only = exclude_gds_packagers or (country_name == "Египет")
 
     c1 = C.parse_comp(cfg["family_1room"])
     r1 = C.parse_comp(cfg["family_room1"])
@@ -826,6 +896,8 @@ def build_country_candidates(country_name, country_id, cities, city_id_map, cach
     meal_srv = min(C.MEAL_CODES[m] for m in allowed_meals)
 
     def passes_hotel_filters(x):
+        if strict_classic_only and _is_gds_packager(x.get("op"), x.get("regular")):
+            return False
         if x["meal"] not in allowed_meals:
             return False
         if min_stars > 0 and x["stars"] < min_stars:
@@ -954,6 +1026,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
     max_beach_m = int(cfg.get("max_beach_m", 1000) or 0)
     exclude_shuttle = bool(cfg.get("exclude_shuttle_beaches", False))
     strict_airport = bool(cfg.get("strict_resort_airport", True))
+    exclude_gulf = bool(cfg.get("exclude_persian_gulf_transit", True))
     max_stops = int(cfg.get("max_stops", 2))
     max_layover = float(cfg.get("max_layover_hours", 8.0))
     soft_flight = bool(cfg.get("soft_flight_filter", False))
@@ -1031,7 +1104,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
 
         # 2. Живая дозагрузка рейсов modact.php?detailed=1 (НИКОГДА не берём кэш-цену из detailed=0!)
         reg_val = int(tour_meta.get("regular") or c["regular"] or 0)
-        is_gds_tour = (reg_val == 1)      # GDS динамические авиабилеты (PAC Group, Интурист, Online Express)
+        is_gds_tour = (reg_val == 1)      # GDS динамические авиабилеты
         is_reg_tour = (reg_val >= 1)      # регулярный или блок-регулярный
         allowed_airports = C.ALLOWED_AIRPORTS_BY_REGION.get(c["region_id"]) if strict_airport else None
         p1_pax = pax_1room if len(c["tids"]) == 1 else pax_r1
@@ -1043,13 +1116,18 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             is_gds=is_gds_tour,
             pax_count=p1_pax,
             fallback_det0_ok=bool(init_res.get("actsuccess")),
+            exclude_gulf=exclude_gulf,
         )
         if bad1 is not None and fl1 is None:
             rejected_profiles.add(f_profile)
-            if bad1.get("reject_reason") == "airport":
+            rr = bad1.get("reject_reason")
+            if rr == "airport":
                 got_ports = ",".join(bad1.get("ports_found") or [bad1.get("arr_port") or "?"])
                 need_ports = "/".join(sorted(allowed_airports or []))
                 log(f"  ✖ Исключён (чужой аэропорт прилёта {got_ports} для курорта {c['region']}, нужен {need_ports}; профиль закэширован)")
+            elif rr == "gulf_transit":
+                g_ports = ",".join(bad1.get("gulf_found") or ["Перс.залив"])
+                log(f"  ✖ Исключён (пересадка в Персидском заливе: {g_ports}; профиль закэширован)")
             else:
                 log(f"  ✖ Отфильтрован по перелёту: пересадок={bad1['stops']}, стыковка={bad1['max_layover_hours']}ч (профиль рейса закэширован)")
             return None
@@ -1083,13 +1161,18 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
                 allowed_airports=allowed_airports,
                 is_gds=is_gds_tour,
                 pax_count=pax_r2,
+                exclude_gulf=exclude_gulf,
             )
             if bad2 is not None and fl2 is None:
                 rejected_profiles.add(f_profile)
-                if bad2.get("reject_reason") == "airport":
+                rr2 = bad2.get("reject_reason")
+                if rr2 == "airport":
                     got_ports = ",".join(bad2.get("ports_found") or [bad2.get("arr_port") or "?"])
                     need_ports = "/".join(sorted(allowed_airports or []))
                     log(f"  ✖ Исключён (чужой аэропорт прилёта №2: {got_ports} для {c['region']}, нужен {need_ports})")
+                elif rr2 == "gulf_transit":
+                    g_ports = ",".join(bad2.get("gulf_found") or ["Перс.залив"])
+                    log(f"  ✖ Исключён (пересадка №2 в Персидском заливе: {g_ports})")
                 else:
                     log(f"  ✖ Отфильтрован по перелёту (№2): пересадок={bad2['stops']}, стыковка={bad2['max_layover_hours']}ч")
                 return None
@@ -1124,6 +1207,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
 
         meal_display = c["meal"] + (" (Soft)" if c["soft"] else "")
         maps_url = build_maps_url(lat, lng, c["hotel"], resort, country_name)
+        op_tier = "gds" if _is_gds_packager(c["op"], reg_val) else "classic"
 
         card = {
             "rank": 0,
@@ -1150,6 +1234,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             "checkin_date": c["dt"],
             "nights": c["nt"],
             "tour_operator": c["op"],
+            "operator_tier": op_tier,
             "is_regular": is_reg_tour,
             "beach_distance_m": beach_info["beach_distance_m"],
             "beach_status": beach_info["beach_status"],
@@ -1162,6 +1247,9 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             "airlines": fl["airlines"],
             "baggage": fl["baggage"],
             "baggage_included": fl.get("baggage_included"),
+            "transit_ports": fl.get("transit_ports") or [],
+            "gulf_ports": fl.get("gulf_ports") or [],
+            "has_gulf_transit": bool(fl.get("has_gulf_transit")),
             "flight_badge": fl["flight_badge"],
             "flight_summary": fl["flight_summary"],
             "forward_summary": fl["forward_summary"],
@@ -1199,7 +1287,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
 
     # Фаза 2: добираем по 1 проверенному туру из других выгодных городов вылета (до 5 городов всего для вкладки Таблицы)
     max_table_cities = 5
-    phase2_deadline = time.time() + 420  # макс. 7 мин на добор доп. городов на страну
+    phase2_deadline = time.time() + 300  # макс. 5 мин на добор доп. городов на страну
     present_cities = {card["departure_city"] for card in accepted}
     other_cities_order = []
     for c in unique_candidates:
@@ -1448,7 +1536,7 @@ def main():
         cards, tbl_offers = enrich_country_finalists(net, cn, unique_cands, cfg, rates, hotel_cache, hotel_cache_lock)
         return cn, cards, tbl_offers
 
-    with ThreadPoolExecutor(max_workers=min(3, max(1, len(countries)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(countries)))) as pool:
         for cn, cards, tbl_offers in pool.map(process_country, countries):
             country_results[cn] = cards
             table_results[cn] = tbl_offers
@@ -1470,6 +1558,16 @@ def main():
         if not args.no_build:
             import build_site
             build_site.main()
+            combo_builder = os.path.join(C.ROOT_DIR, "combo", "build_combo.py")
+            if os.path.exists(combo_builder):
+                try:
+                    import importlib.util
+                    spec = importlib.util.spec_from_file_location("build_combo", combo_builder)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    mod.main()
+                except Exception as exc:
+                    log("Предупреждение: не удалось пересобрать объединённое приложение combo:", exc)
 
     log(f"Полный цикл завершён за {time.time() - t0:.1f} с (429/403 блокировок: {net.blocks})")
 

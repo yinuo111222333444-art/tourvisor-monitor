@@ -1526,6 +1526,18 @@ def main():
     except Exception as e:
         print(f"[build_site] Ошибка генерации сайта: {e}")
 
+    # Пересборка объединённого приложения «Тур+Авиа-В»
+    combo_builder = os.path.join(os.path.dirname(C.BASE_DIR), "combo", "build_combo.py")
+    if os.path.exists(combo_builder):
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("build_combo", combo_builder)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.main()
+        except Exception as e:
+            print(f"[build_combo] Ошибка генерации объединённого сайта: {e}")
+
     print(f"=== Завершено за {round(time.time() - t0, 1)} сек ===")
 
 

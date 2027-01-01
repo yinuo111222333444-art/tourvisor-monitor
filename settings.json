@@ -1,10 +1,11 @@
 {
-  "countries": ["Египет", "Таиланд", "Вьетнам"],
+  "countries": ["Египет", "Таиланд", "Вьетнам", "Гоа"],
   "departure_cities": [
     "Екатеринбург",
     "Уфа",
     "Челябинск",
     "Казань",
+    "Москва",
     "Новосибирск",
     "Омск",
     "Костанай",
@@ -43,11 +44,21 @@
       "min_rating": 0,
       "allow_unrated": true,
       "regions": []
+    },
+    "Гоа": {
+      "room_mode": "both",
+      "meal": ["BB", "HB", "FB", "AI", "UAI"],
+      "min_stars": 0,
+      "min_rating": 0,
+      "allow_unrated": true,
+      "regions": ["Север Гоа", "Центр Гоа", "Юг Гоа"]
     }
   },
   "max_beach_m": 1000,
   "exclude_shuttle_beaches": false,
   "strict_resort_airport": true,
+  "exclude_persian_gulf_transit": true,
+  "exclude_gds_packagers": true,
   "max_stops": 2,
   "max_layover_hours": 8,
   "soft_flight_filter": false,

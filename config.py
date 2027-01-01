@@ -10,7 +10,45 @@ COUNTRIES = {
     "Египет": 1,
     "Таиланд": 2,
     "Вьетнам": 16,
+    "Гоа": 3,
 }
+
+# Запрещённые транзитные хабы Персидского залива и зоны частых закрытий неба (ОАЭ, Катар, Бахрейн, Кувейт, Оман, Саудовская Аравия и др.)
+PERSIAN_GULF_TRANSIT_AIRPORTS = {
+    # ОАЭ
+    "DXB", "DWC", "SHJ", "AUH", "RKT", "FJR", "AAN",
+    # Катар (Доха), Бахрейн, Кувейт, Оман
+    "DOH", "DIA", "BAH", "KWI", "MCT", "SLL",
+    # Саудовская Аравия
+    "RUH", "JED", "DMM", "MED",
+    # Прилегающие хабы Ближнего Востока с частыми ограничениями неба
+    "IKA", "THR", "BGW", "BSR", "AMM", "BEY", "TLV",
+}
+
+PERSIAN_GULF_AIRLINE_MARKERS = (
+    "air arabia", "flydubai", "emirates", "etihad", "qatar",
+    "gulf air", "jazeera", "kuwait", "oman air", "salamair",
+    "saudia", "flynas", "flyadeal", "wizz air abu dhabi",
+)
+PERSIAN_GULF_AIRLINE_CODES = {
+    "G9", "FZ", "EK", "EY", "QR", "GF", "J9", "KU", "WY", "OV", "SV", "XY", "5W", "3L",
+}
+
+# Классические туроператоры с реальными пакетными турами и гарантиями ТО
+CLASSIC_TOUR_OPERATORS = (
+    "sunmar", "coral", "anex", "fun&sun", "fun & sun", "itour",
+    "библио", "biblioglobus", "pegas", "пегас", "tez tour", "тез тур",
+    "selfie travel", "kompas", "компас", "kazunion", "sanat",
+    "fstravel", "troyka", "тройка", "intourist", "интурист",
+)
+
+# Чистые GDS-сборщики (по сути собирают регулярные билеты + отель как Авиасейлс, часто с наценкой)
+GDS_PACKAGER_OPERATORS = (
+    "pac group", "bsi group", "турплатформа", "lets fly", "online express",
+    "onetouch", "russian express", "русский экспресс", "меркурий",
+    "spectrum", "amigo", "амиго", "paks", "пакс", "travelata",
+    "питертур", "арт-тур", "арт тревел", "space travel",
+)
 
 MAX_DEPARTURE_CITIES = 20
 
@@ -109,6 +147,11 @@ REGIONS_BY_COUNTRY = {
         "Камрань": 700,
         "Далат": 701,
     },
+    "Гоа": {
+        "Север Гоа": 18,
+        "Центр Гоа": 17,
+        "Юг Гоа": 16,
+    },
 }
 
 # Профильные IATA-аэропорты прилёта по ID курорта Tourvisor
@@ -144,6 +187,10 @@ ALLOWED_AIRPORTS_BY_REGION = {
     134: {"SGN"},               # Вунг Тау
     245: {"SGN"},               # Хошимин
     269: {"HAN"},               # Ханой
+    # Гоа (Индия)
+    18: {"GOI", "GOX"},         # Север Гоа
+    17: {"GOI", "GOX"},         # Центр Гоа
+    16: {"GOI", "GOX"},         # Юг Гоа
 }
 
 # Питание Tourvisor (listdev.php?type=meal): ourid -> код
@@ -175,12 +222,13 @@ HTTP_HEADERS = {
 }
 
 DEFAULT_SETTINGS = {
-    "countries": ["Египет", "Таиланд", "Вьетнам"],
+    "countries": ["Египет", "Таиланд", "Вьетнам", "Гоа"],
     "departure_cities": [
         "Екатеринбург",
         "Уфа",
         "Челябинск",
         "Казань",
+        "Москва",
         "Новосибирск",
         "Омск",
         "Костанай",
@@ -220,10 +268,20 @@ DEFAULT_SETTINGS = {
             "allow_unrated": True,
             "regions": [],
         },
+        "Гоа": {
+            "room_mode": "both",
+            "meal": ["BB", "HB", "FB", "AI", "UAI"],
+            "min_stars": 0,
+            "min_rating": 0,
+            "allow_unrated": True,
+            "regions": ["Север Гоа", "Центр Гоа", "Юг Гоа"],
+        },
     },
     "max_beach_m": 1000,
     "exclude_shuttle_beaches": False,
     "strict_resort_airport": True,
+    "exclude_persian_gulf_transit": True,
+    "exclude_gds_packagers": True,
     "max_stops": 2,
     "max_layover_hours": 8.0,
     "soft_flight_filter": False,
@@ -231,7 +289,7 @@ DEFAULT_SETTINGS = {
     "finalists_per_country": 25,
     "flight_poll_timeout_sec": 65,
     "flight_poll_interval_sec": 4,
-    "max_workers": 5,
+    "max_workers": 6,
     "request_delay_sec": 0.6,
 }
 

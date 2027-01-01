@@ -365,8 +365,8 @@ html, body {{
 .tiles {{
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 4px;
 }}
 .tile {{
   background: var(--surface);
@@ -648,8 +648,8 @@ html, body {{
 .subtabs {{
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 4px;
 }}
 .subtab {{
   border: 1px solid var(--border);
@@ -1103,6 +1103,14 @@ html, body {{
           <span>Только профильный аэропорт курорта (без прилёта в Бангкок / др. город)</span>
           <input type="checkbox" id="setStrictAirport">
         </label>
+        <label class="toggle">
+          <span>🛡️ Исключать пересадки в Персидском заливе (ОАЭ, Доха, Бахрейн, Кувейт, Оман)</span>
+          <input type="checkbox" id="setExcludeGulf">
+        </label>
+        <label class="toggle">
+          <span>🚫 Исключать GDS-сборщиков (PAC Group и др.) — только классические ТО</span>
+          <input type="checkbox" id="setExcludeGds">
+        </label>
       </div>
 
       <div class="set-card">
@@ -1149,6 +1157,7 @@ html, body {{
           <button class="btn-main" id="saveAndRunBtn" type="button">💾 Сохранить настройки и запустить сбор</button>
           <button class="btn-sec" id="runOnlyBtn" type="button">🔄 Запустить сбор с текущими настройками</button>
           <button class="btn-sec" id="installPwaCardBtn" type="button">📲 Установить «{APP_NAME}» на главный экран</button>
+          <a class="btn-sec" href="./combo/">🏆 Открыть единое «Тур+Авиа-В» (Туры + Авиасейлс) ↗</a>
           <a class="btn-sec" href="./tourvisor-v.apk" download="Tourvisor-V.apk">📦 Скачать APK для Android (на другой телефон / почту)</a>
         </div>
       </div>
@@ -1172,8 +1181,8 @@ html, body {{
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script>
 const APP = {data_json};
-const COLORS = {{ "Египет": "#f59e0b", "Таиланд": "#10b981", "Вьетнам": "#38bdf8" }};
-const SHORT_CN = {{ "Египет": "ЕГ", "Таиланд": "ТЙ", "Вьетнам": "ВТ" }};
+const COLORS = {{ "Египет": "#f59e0b", "Таиланд": "#10b981", "Вьетнам": "#38bdf8", "Гоа": "#a855f7" }};
+const SHORT_CN = {{ "Египет": "ЕГ", "Таиланд": "ТЙ", "Вьетнам": "ВТ", "Гоа": "ГОА" }};
 const SHORT_CITY = {{
   "Екатеринбург": "Екб", "Челябинск": "Чел", "Уфа": "Уфа", "Казань": "Каз",
   "Новосибирск": "Нск", "Омск": "Омск", "Москва": "Мск", "С.Петербург": "СПб",
@@ -1910,6 +1919,8 @@ function syncInputsToDraft() {{
   draftSettings.max_beach_m = Math.max(0, parseInt(document.getElementById("setMaxBeach").value, 10) || 1000);
   draftSettings.exclude_shuttle_beaches = document.getElementById("setExcludeShuttle").checked;
   draftSettings.strict_resort_airport = document.getElementById("setStrictAirport").checked;
+  draftSettings.exclude_persian_gulf_transit = document.getElementById("setExcludeGulf").checked;
+  draftSettings.exclude_gds_packagers = document.getElementById("setExcludeGds").checked;
   draftSettings.date_from = document.getElementById("setDateFrom").value.trim();
   draftSettings.date_to = document.getElementById("setDateTo").value.trim();
   draftSettings.nights_from = Math.max(1, parseInt(document.getElementById("setNightsFrom").value, 10) || 10);

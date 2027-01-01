@@ -1,0 +1,25 @@
+{
+  "name": "Тур+Авиа-В — Туры и Авиа+Отель",
+  "short_name": "Тур+Авиа-В",
+  "description": "Единый мониторинг готовых туров (Tourvisor) и сборок Авиасейлс+Trip.com без пересадок в Персидском заливе",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
