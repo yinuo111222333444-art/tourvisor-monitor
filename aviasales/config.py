@@ -121,6 +121,11 @@ DEPARTURE_CITIES = {
     "Фергана": "FEG",
 }
 
+KZ_ORIGIN_IATAS = {
+    "SCO", "AKX", "ALA", "NQZ", "GUW", "KGF", "KSN", "KZO",
+    "PWQ", "PPK", "PLX", "HSA", "URA", "UKK", "CIT",
+}
+
 CITY_ALIASES = {
     "санкт-петербург": "С.Петербург",
     "спб": "С.Петербург",

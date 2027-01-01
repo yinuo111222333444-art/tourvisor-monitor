@@ -373,15 +373,23 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
 
     # 1) Единые рейсы туда-обратно (one_way=false):
     # запрашиваем и без фильтра return_date (не пропускает прямые), и с return_date_min/max (не обрезается лимитом выдачи)
+    # Для городов Казахстана дополнительно опрашиваем рынок market=kz (в RUB)
     ret_min = d_from + timedelta(days=n_from + 1)
     ret_max = d_to + timedelta(days=n_to + 1)
-    rt_queries = [(False, False), (False, True)] if max_stops > 0 else [(True, False)]
-    if max_stops > 0:
-        rt_queries.append((True, False))
+    markets = ["ru", "kz"] if origin_iata in C.KZ_ORIGIN_IATAS else ["ru"]
+    rt_queries = []
+    for mkt in markets:
+        if max_stops > 0:
+            rt_queries.append((mkt, False, False))
+            rt_queries.append((mkt, False, True))
+            if mkt == "ru":
+                rt_queries.append((mkt, True, False))
+        else:
+            rt_queries.append((mkt, True, False))
 
-    for is_direct, use_ret_window in rt_queries:
+    for mkt, is_direct, use_ret_window in rt_queries:
         if delay > 0:
-            time.sleep(delay * 0.25)
+            time.sleep(delay * 0.2)
         params = {
             "origin": origin_iata,
             "destination": dest_iata,
@@ -389,7 +397,7 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
             "depart_date_max": d_to.isoformat(),
             "one_way": "false",
             "currency": "rub",
-            "market": "ru",
+            "market": mkt,
             "direct": "true" if is_direct else "false",
         }
         if use_ret_window:
@@ -423,50 +431,52 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
 
     # 2) Перекрёстный перебор дат через one_way=true (туда + обратно) — закрывает пробелы в кэше RT
     ow_out, ow_ret = [], []
-    try:
-        if delay > 0:
-            time.sleep(delay * 0.3)
-        r_out = session.get(
-            C.AVIASALES_PRICE_MATRIX_URL,
-            params={
-                "origin": origin_iata,
-                "destination": dest_iata,
-                "depart_date_min": d_from.isoformat(),
-                "depart_date_max": d_to.isoformat(),
-                "one_way": "true",
-                "currency": "rub",
-                "market": "ru",
-                "direct": "true" if max_stops == 0 else "false",
-            },
-            headers=C.HTTP_HEADERS,
-            timeout=15,
-        )
-        if r_out.status_code == 200 and isinstance(r_out.json(), list):
-            ow_out = r_out.json()
-    except Exception:
-        pass
-
-    if ow_out:
+    for mkt in markets:
         try:
-            r_ret = session.get(
+            if delay > 0:
+                time.sleep(delay * 0.2)
+            r_out = session.get(
                 C.AVIASALES_PRICE_MATRIX_URL,
                 params={
-                    "origin": dest_iata,
-                    "destination": origin_iata,
-                    "depart_date_min": ret_min.isoformat(),
-                    "depart_date_max": ret_max.isoformat(),
+                    "origin": origin_iata,
+                    "destination": dest_iata,
+                    "depart_date_min": d_from.isoformat(),
+                    "depart_date_max": d_to.isoformat(),
                     "one_way": "true",
                     "currency": "rub",
-                    "market": "ru",
+                    "market": mkt,
                     "direct": "true" if max_stops == 0 else "false",
                 },
                 headers=C.HTTP_HEADERS,
                 timeout=15,
             )
-            if r_ret.status_code == 200 and isinstance(r_ret.json(), list):
-                ow_ret = r_ret.json()
+            if r_out.status_code == 200 and isinstance(r_out.json(), list):
+                ow_out.extend(r_out.json())
         except Exception:
             pass
+
+    if ow_out:
+        for mkt in markets:
+            try:
+                r_ret = session.get(
+                    C.AVIASALES_PRICE_MATRIX_URL,
+                    params={
+                        "origin": dest_iata,
+                        "destination": origin_iata,
+                        "depart_date_min": ret_min.isoformat(),
+                        "depart_date_max": ret_max.isoformat(),
+                        "one_way": "true",
+                        "currency": "rub",
+                        "market": mkt,
+                        "direct": "true" if max_stops == 0 else "false",
+                    },
+                    headers=C.HTTP_HEADERS,
+                    timeout=15,
+                )
+                if r_ret.status_code == 200 and isinstance(r_ret.json(), list):
+                    ow_ret.extend(r_ret.json())
+            except Exception:
+                pass
 
     for o in ow_out:
         d1 = str(o.get("depart_date") or "")[:10]
