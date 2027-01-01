@@ -226,7 +226,7 @@ DEFAULT_SETTINGS = {
     "strict_resort_airport": True,
     "max_stops": 2,
     "max_layover_hours": 8.0,
-    "soft_flight_filter": True,
+    "soft_flight_filter": False,
     "top_n": 3,
     "finalists_per_country": 25,
     "flight_poll_timeout_sec": 65,

@@ -50,7 +50,7 @@
   "strict_resort_airport": true,
   "max_stops": 2,
   "max_layover_hours": 8,
-  "soft_flight_filter": true,
+  "soft_flight_filter": false,
   "top_n": 3,
   "finalists_per_country": 25,
   "flight_poll_timeout_sec": 65,

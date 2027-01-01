@@ -910,7 +910,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
     strict_airport = bool(cfg.get("strict_resort_airport", True))
     max_stops = int(cfg.get("max_stops", 2))
     max_layover = float(cfg.get("max_layover_hours", 8.0))
-    soft_flight = bool(cfg.get("soft_flight_filter", True))
+    soft_flight = bool(cfg.get("soft_flight_filter", False))
     poll_timeout = int(cfg.get("flight_poll_timeout_sec", 65))
     poll_interval = int(cfg.get("flight_poll_interval_sec", 4))
 
@@ -979,6 +979,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             continue
 
         # 2. Дозагрузка рейсов, проверка профильного аэропорта курорта и АКТУАЛИЗАЦИЯ ЦЕНЫ
+        is_reg_tour = bool(int(tour_meta.get("regular") or c["regular"] or 0) == 2)
         allowed_airports = C.ALLOWED_AIRPORTS_BY_REGION.get(c["region_id"]) if strict_airport else None
         fl1, bad1 = fetch_single_tour_flights(
             net, c["tids"][0], max_stops, max_layover,
@@ -998,7 +999,7 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
         actual_parts_rub = list(c["parts_rub"])
         actual_parts_orig = list(c["parts_orig"])
         actual_cur = c["cur"]
-        price_actualized = False
+        act_rooms = 0
         fl = fl1
 
         if fl1 is not None and fl1.get("actual_price"):
@@ -1006,7 +1007,13 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             actual_parts_orig[0] = fl1["actual_price"]
             actual_parts_rub[0] = to_rub(fl1["actual_price"], p1_cur, rates)
             actual_cur = p1_cur
-            price_actualized = True
+            act_rooms += 1
+
+        # Если Номер 1 вообще не вернул рейсы — не тратим время на Номер 2 и не пропускаем «голую» цену без билетов
+        if fl1 is None and (not soft_flight or is_reg_tour):
+            rejected_profiles.add(f_profile)
+            log("  ✖ Пропущен: рейсы не загрузились, цена не подтверждена (профиль закэширован)")
+            continue
 
         # Для 2-номерной связки актуализируем также Номер 2 (чтобы цена обоих номеров была реальной после загрузки рейсов!)
         if len(c["tids"]) == 2:
@@ -1014,13 +1021,11 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
             fl2, bad2 = fetch_single_tour_flights(
                 net, c["tids"][1], max_stops, max_layover,
                 preferred_key=pref_key,
-                timeout_sec=max(25, poll_timeout // 2),
+                timeout_sec=max(30, poll_timeout // 2),
                 interval_sec=poll_interval,
                 allowed_airports=allowed_airports,
             )
-            if fl is None and fl2 is not None:
-                fl = fl2
-            if fl is None and bad2 is not None:
+            if bad2 is not None and fl2 is None:
                 rejected_profiles.add(f_profile)
                 if bad2.get("reject_reason") == "airport":
                     got_ports = ",".join(bad2.get("ports_found") or [bad2.get("arr_port") or "?"])
@@ -1029,27 +1034,21 @@ def enrich_country_finalists(net, country_name, unique_candidates, cfg, rates, h
                 else:
                     log(f"  ✖ Отфильтрован по перелёту (№2): пересадок={bad2['stops']}, стыковка={bad2['max_layover_hours']}ч")
                 continue
+            if fl is None and fl2 is not None:
+                fl = fl2
             if fl2 is not None and fl2.get("actual_price"):
                 p2_cur = fl2.get("actual_currency") or actual_cur
                 actual_parts_orig[1] = fl2["actual_price"]
                 actual_parts_rub[1] = to_rub(fl2["actual_price"], p2_cur, rates)
-                price_actualized = True
+                act_rooms += 1
 
-        if fl is None:
-            if not soft_flight:
-                log("  ✖ Пропущен: перелёты не получены")
-                continue
-            fl = {
-                "stops": None,
-                "max_layover_hours": None,
-                "airlines": "уточнять",
-                "baggage": "уточнять",
-                "forward_summary": "",
-                "reverse_summary": "",
-                "flight_summary": "Рейсы уточняются у оператора",
-                "flight_badge": "✈️уточн.",
-                "segments": {"forward": [], "reverse": []},
-            }
+        price_actualized = (act_rooms == len(c["tids"]))
+
+        # Строго отбрасываем туры без загруженных рейсов или с неполной актуализацией (защита от фейковых 119т₽ без перелёта)
+        if fl is None or (not price_actualized and (not soft_flight or is_reg_tour)):
+            rejected_profiles.add(f_profile)
+            log(f"  ✖ Пропущен: рейсы/цена не актуализированы полностью ({act_rooms}/{len(c['tids'])} ном.)")
+            continue
 
         tot_rub = int(round(sum(actual_parts_rub)))
         tot_orig = int(round(sum(actual_parts_orig)))

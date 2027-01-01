@@ -1134,6 +1134,7 @@ html, body {{
           <button class="btn-main" id="saveAndRunBtn" type="button">💾 Сохранить настройки и запустить сбор</button>
           <button class="btn-sec" id="runOnlyBtn" type="button">🔄 Запустить сбор с текущими настройками</button>
           <button class="btn-sec" id="installPwaCardBtn" type="button">📲 Установить «{APP_NAME}» на главный экран</button>
+          <a class="btn-sec" href="./tourvisor-v.apk" download="Tourvisor-V.apk">📦 Скачать APK для Android (на другой телефон / почту)</a>
         </div>
       </div>
     </section>
