@@ -190,6 +190,26 @@ def normalize_tourvisor_card(card, country_name):
     }
 
 
+# Единственные регулярные прямые перевозчики на отслеживаемых направлениях.
+# Бесплатный кэш Aviasales не отдаёт название авиакомпании, поэтому для
+# подтверждённых direct=true рейсов подставляем известного перевозчика —
+# чтобы срабатывали «⭐ Любимые → Air Astana».
+KNOWN_DIRECT_CARRIERS = {
+    ("ALA", "HKT"): "Air Astana",
+    ("NQZ", "HKT"): "Air Astana",
+    ("ALA", "GOX"): "Air Astana",
+    ("ALA", "BKK"): "Air Astana",
+}
+
+
+def _known_direct_carrier(item):
+    if not item.get("direct_verified") or int(item.get("stops") or 0) != 0:
+        return ""
+    key = ((item.get("origin_iata") or "").upper(), (item.get("arrival_airport") or "").upper())
+    name = KNOWN_DIRECT_CARRIERS.get(key)
+    return f"{name} (прямой)" if name else ""
+
+
 def normalize_aviasales_combo(item, country_name):
     """Приводит сборку Авиасейлс + Trip.com к единому формату «Тур+Авиа-В»."""
     gulf_status, gulf_ports, transit_ports = detect_gulf_from_aviasales(item)
@@ -242,7 +262,7 @@ def normalize_aviasales_combo(item, country_name):
         "tour_operator": "Aviasales + Trip.com",
         "stops": stops,
         "max_layover_hours": None,
-        "airlines": item.get("airlines") or "Aviasales",
+        "airlines": _known_direct_carrier(item) or item.get("airlines") or "Aviasales",
         "baggage": item.get("baggage") or "2 багажа по 23 кг включены в расчёт",
         "baggage_included": True,
         "flight_badge": fl_badge,
@@ -691,18 +711,24 @@ def build_unified_runs(tv_runs, av_runs):
         for cn in COUNTRIES_ORDER:
             offers = collect_tv_offers(tv_use, cn) + collect_av_offers(av_use, cn)
             offers.sort(key=lambda x: x["total_price_rub"])
-            # Ограничиваем объём JSON на один исторический срез: топ-25 предложений на страну
-            # (гарантированно сохраняя и туры ТО, и сборки Авиа+Отель, и разные города)
+            # Ограничиваем объём JSON на один исторический срез: до 30 предложений на страну,
+            # до 3 лучших на (источник, город) + гарантированный доп. слот под прямой рейс (stops==0),
+            # чтобы не выбрасывать прямой Air Astana / Аэрофлот, специально сохранённый в aviasales/monitor.py.
             kept = []
             by_src_city = {}
+            has_direct_sc = set()
             for o in offers:
                 sk = (o["source"], o["departure_city"])
                 cnt = by_src_city.get(sk, 0)
+                is_dir = (o.get("stops") == 0)
                 if cnt >= 3:
-                    continue
+                    if not (is_dir and sk not in has_direct_sc):
+                        continue
                 by_src_city[sk] = cnt + 1
+                if is_dir:
+                    has_direct_sc.add(sk)
                 kept.append(o)
-                if len(kept) >= 24:
+                if len(kept) >= 30:
                     break
             countries_map[cn] = kept
 
@@ -715,8 +741,14 @@ def build_unified_runs(tv_runs, av_runs):
             "countries": countries_map,
         })
 
-    # Храним последние 120 срезов, чтобы HTML всегда оставался быстрым на смартфоне
-    return unified[-120:]
+    # Храним последние 120 срезов, но полные карточки — только у 8 последних;
+    # у более старых оставляем топ-6 на страну (хватает для графика и истории цен).
+    # Иначе HTML растёт ~200 КБ за срез и к 120 срезам превысил бы 20 МБ.
+    unified = unified[-120:]
+    full_tail = 8
+    for r in unified[:-full_tail]:
+        r["countries"] = {cn: (lst or [])[:6] for cn, lst in (r.get("countries") or {}).items()}
+    return unified
 
 
 # ---------------------------------------------------------------------------
@@ -2636,8 +2668,13 @@ function openModal(card, runTs, minTco) {{
   if (card.maps_url) actions += `<a class="act-btn act-map" href="${{esc(card.maps_url)}}" target="_blank" rel="noopener">📍 На карте</a>`;
 
   const priceSub = card.source === "diy_combo"
-    ? `Авиа (5 чел + 2 баг.): <b>${{fmtRub(card.flight_price_rub)}}</b> · Отель (${{esc(card.rooms_config)}}): <b>${{fmtRub(card.hotel_price_rub)}}</b>`
+    ? `Авиа (5 чел + 2 баг.): <b>~${{fmtRub(card.flight_price_rub)}}</b> · Отель (${{esc(card.rooms_config)}}): <b>${{fmtRub(card.hotel_price_rub)}}</b>`
     : `Оператор: <b>${{esc(card.tour_operator)}}</b> · ${{esc(card.rooms_config)}} · Питание: <b>${{esc(card.meal_type)}}</b>`;
+  const aviaHint = card.source === "diy_combo"
+    ? `<div class="sub" style="color:#94a3b8;font-size:11px;margin-top:3px">💡 Цена авиа — расчёт на 5 мест по кэшу 1 взр. (±5–8%); прямой рейс часто дешевле на Trip.com, а стыковочный — при покупке 3+2 на Aviasales.</div>`
+    : "";
+  const fullCheckin = (card.checkin_date || "").match(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})/);
+  const checkinLbl = fullCheckin ? `${{fullCheckin[3]}}.${{fullCheckin[2]}}.${{fullCheckin[1]}}` : shortDate(card.checkin_date);
 
   sheet.innerHTML = `
     <div class="sheet-head">
@@ -2652,8 +2689,9 @@ function openModal(card, runTs, minTco) {{
     <div class="sheet-price">
       <div class="big">${{esc(card.price_breakdown || fmtRub(card.total_price_rub))}}</div>
       <div class="sub">${{priceSub}}</div>
+      ${{aviaHint}}
       ${{tcoLine}}
-      <div class="sub">Вылет: <b>${{esc(card.departure_city)}}</b> · ${{esc(shortDate(card.checkin_date))}}.2027 · <b>${{card.nights}} ноч.</b>${{card.road_km ? ` · 🚗 ${{card.road_km}} км до аэропорта` : ""}}</div>
+      <div class="sub">Вылет: <b>${{esc(card.departure_city)}}</b> · ${{esc(checkinLbl)}} · <b>${{card.nights}} ноч.</b>${{card.road_km ? ` · 🚗 ${{card.road_km}} км до аэропорта` : ""}}</div>
     </div>
 
     <div class="score-box">

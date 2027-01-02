@@ -1386,6 +1386,9 @@ def save_history_json(path, run_record):
         except Exception:
             pass
     db["runs"].append(run_record)
+    # Ограничиваем рост файла (раньше история росла бесконечно)
+    if len(db["runs"]) > 240:
+        db["runs"] = db["runs"][-240:]
     with open(path, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=2)
     log(f"Сохранено в {path} (всего замеров: {len(db['runs'])})")

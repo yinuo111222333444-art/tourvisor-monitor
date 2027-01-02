@@ -2090,7 +2090,7 @@ function openModal(card, runTs) {{
       <div class="big">${{esc(card.price_breakdown || fmtRub(card.total_price_rub))}}</div>
       ${{actHtml}}
       <div class="sub">${{esc(roomLine)}}</div>
-      <div class="sub">Вылет: <b>${{esc(card.departure_city)}}</b> · ${{esc(shortDate(card.checkin_date))}}.2027 · <b>${{esc(card.nights)}} ноч.</b> · Питание: <b>${{esc(card.meal_type)}}</b></div>
+      <div class="sub">Вылет: <b>${{esc(card.departure_city)}}</b> · ${{esc((card.checkin_date || "").replace(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}}).*/, "$3.$2.$1"))}} · <b>${{esc(card.nights)}} ноч.</b> · Питание: <b>${{esc(card.meal_type)}}</b></div>
       <div class="sub">Оператор: <b>${{esc(card.tour_operator)}}</b>${{esc(regTag)}}${{card.room_name ? " · Номер: " + esc(card.room_name) : ""}}</div>
     </div>
 

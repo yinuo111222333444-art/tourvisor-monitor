@@ -745,12 +745,21 @@ def collect_flights(settings):
 
     print(f"[Aviasales] Поиск рейсов: {len(tasks)} пар (городов: {len(cities)}, семья: {pax['total_pax']} чел. -> {pax['avia_adults']} взр + {pax['avia_children']} реб)")
     by_country = {cn: [] for cn in countries}
-    session = requests.Session()
+    import threading
+    _tls = threading.local()
+
+    def _run_pair(city, orig, dest, cn):
+        sess = getattr(_tls, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            _tls.session = sess
+        return _fetch_aviasales_pair(city, orig, dest, cn, settings, pax, sess)
+
     max_workers = max(2, min(10, int(settings.get("max_workers", 6))))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
         futs = [
-            ex.submit(_fetch_aviasales_pair, city, orig, dest, cn, settings, pax, session)
+            ex.submit(_run_pair, city, orig, dest, cn)
             for (city, orig, dest, cn) in tasks
         ]
         for fut in concurrent.futures.as_completed(futs):
@@ -1524,9 +1533,10 @@ def save_history(run_record):
             pass
 
     db["runs"].append(run_record)
-    # Храним до 360 последних замеров (~4 месяца при 3 замерах в день)
-    if len(db["runs"]) > 360:
-        db["runs"] = db["runs"][-360:]
+    # Храним до 90 последних замеров: ~300 КБ на замер, при 360 файл превысил бы
+    # лимит GitHub в 100 МБ и push данных начал бы падать.
+    if len(db["runs"]) > 90:
+        db["runs"] = db["runs"][-90:]
 
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=2)
