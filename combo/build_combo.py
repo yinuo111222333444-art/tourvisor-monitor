@@ -808,12 +808,27 @@ def build_unified_runs(tv_runs, av_runs, marine_db=None, osm_ctx=None):
                     break
             countries_map[cn] = kept
 
+        snap = (av_use or {}).get("settings_snapshot") or {}
+        d_f = str(snap.get("date_from") or "")[:5]
+        d_t = str(snap.get("date_to") or "")[:5]
+        n_f = snap.get("nights_from")
+        n_t = snap.get("nights_to")
+        fam_s = snap.get("family_1room") or ""
+        cfg_parts = []
+        if d_f and d_t:
+            cfg_parts.append(f"{d_f}–{d_t}")
+        if n_f and n_t:
+            cfg_parts.append(f"{n_f}–{n_t}н")
+        if fam_s:
+            cfg_parts.append(fam_s)
+
         unified.append({
             "timestamp_msk": fmt_ts(dt),
             "tv_ts": (tv_use or {}).get("timestamp_msk") or "",
             "av_ts": (av_use or {}).get("timestamp_msk") or "",
             "usd_rub": usd,
             "kzt_rub": kzt,
+            "cfg_sig": " · ".join(cfg_parts),
             "countries": countries_map,
         })
 
@@ -959,6 +974,19 @@ def build_html(runs, tv_settings, av_settings):
         "direct_only": bool((raw_fav or {}).get("direct_only", True)),
         "single_airline": bool((raw_fav or {}).get("single_airline", True)),
     }
+    av_cities_map = getattr(_AV_CONFIG, "DEPARTURE_CITIES", {}) if _AV_CONFIG else {}
+    tv_set = set(C.CITIES.keys())
+    av_set = set(av_cities_map.keys())
+    city_catalog = {
+        "common": sorted(tv_set & av_set),
+        "tv_only": sorted(tv_set - av_set),
+        "av_only": sorted(av_set - tv_set),
+        "popular": [
+            "Екатеринбург", "Челябинск", "Уфа", "Казань", "Москва",
+            "Новосибирск", "Омск", "Тюмень", "Пермь", "Самара", "С.Петербург",
+            "Астана", "Алматы", "Костанай", "Актобе", "Шымкент",
+        ],
+    }
     payload = {
         "app_name": APP_NAME,
         "built_msk": built_msk,
@@ -966,6 +994,7 @@ def build_html(runs, tv_settings, av_settings):
         "countries": COUNTRIES_ORDER,
         "gulf_ports_list": sorted(C.PERSIAN_GULF_TRANSIT_AIRPORTS),
         "default_favorites": default_favorites,
+        "city_catalog": city_catalog,
         "tv_settings": tv_settings,
         "av_settings": av_settings,
         "runs": runs,
@@ -1256,6 +1285,32 @@ html, body {{
 .fav-lbl {{ font-size: 11px; font-weight: 700; color: #e2e8f0; }}
 .fav-add-row {{ display: flex; gap: 5px; }}
 .fav-add-row .inp {{ padding: 6px 8px; font-size: 11.5px; }}
+.cfg-grid2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }}
+.cfg-fld {{ display: flex; flex-direction: column; gap: 3px; min-width: 0; }}
+.cfg-fld label {{ font-size: 10px; font-weight: 700; color: var(--muted); }}
+.cfg-fld .inp, .cfg-fld select {{ width: 100%; padding: 6px 7px; font-size: 11.5px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }}
+.cfg-sync-bar {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }}
+.cfg-sync-pill {{ font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: rgba(56,189,248,0.14); color: #bae6fd; border: 1px solid rgba(56,189,248,0.32); }}
+.cfg-sync-pill.ok {{ background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.38); }}
+.cfg-sync-pill.warn {{ background: rgba(245,158,11,0.16); color: #fde68a; border-color: rgba(245,158,11,0.4); }}
+.cfg-cn-list {{ display: flex; flex-direction: column; gap: 7px; }}
+.cfg-cn-card {{ background: rgba(11,17,32,0.58); border: 1px solid var(--border); border-radius: 9px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }}
+.cfg-cn-card.off {{ opacity: 0.55; }}
+.cfg-cn-head {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+.cfg-cn-chk {{ display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; color: #f8fafc; cursor: pointer; }}
+.cfg-cn-chk input {{ width: 15px; height: 15px; accent-color: #10b981; }}
+.cfg-cn-tag {{ font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; background: rgba(245,158,11,0.16); color: #fde68a; }}
+.cfg-meal-row {{ display: flex; flex-wrap: wrap; gap: 4px; }}
+.cfg-meal-btn {{ border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); border-radius: 6px; padding: 3px 7px; font-size: 10px; font-weight: 700; cursor: pointer; }}
+.cfg-meal-btn.on {{ background: rgba(16,185,129,0.2); border-color: rgba(16,185,129,0.55); color: #a7f3d0; }}
+.cfg-warn {{ font-size: 10.5px; color: #fde68a; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.3); border-radius: 7px; padding: 5px 8px; display: none; }}
+.cfg-warn.show {{ display: block; }}
+.cfg-city-sugs {{ display: flex; flex-wrap: wrap; gap: 4px; max-height: 92px; overflow-y: auto; }}
+.btn-save {{
+  border: 1px solid rgba(16,185,129,0.5); background: rgba(16,185,129,0.18); color: #a7f3d0;
+  border-radius: 9px; padding: 9px; font-size: 12px; font-weight: 800; cursor: pointer; width: 100%;
+}}
+.btn-save:disabled {{ opacity: 0.55; cursor: default; }}
 
 /* Закреплённый блок «⭐ Любимые» вверху Таблиц */
 .fav-board {{
@@ -1597,25 +1652,158 @@ html, body {{
         </div>
       </div>
 
-      <div class="set-card">
-        <div class="set-title">Активные города вылета (Россия + Казахстан)</div>
-        <div class="chips" id="activeCitiesView"></div>
-        <div class="hint" id="datesSummary"></div>
+      <div class="set-card" style="border-color:rgba(56,189,248,0.42);">
+        <div class="cfg-sync-bar">
+          <div class="set-title" style="color:#7dd3fc;">🎛️ Единый центр настроек (Туры + Авиа)</div>
+          <button class="pill-btn" id="cfgSyncGhBtn" type="button">🔄 Из GitHub</button>
+        </div>
+        <div class="cfg-sync-bar">
+          <span class="cfg-sync-pill" id="cfgSyncBadge">📦 Из последнего сбора</span>
+          <span class="hint" id="cfgCitiesMeta">Городов: 0 / 20</span>
+        </div>
+        <div class="hint">Изменения синхронно сохраняются в <b>settings.json</b> (Турвизор) и <b>aviasales/settings.json</b> (Авиасейлс) прямо с телефона — заходить на GitHub не нужно.</div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">✈️ Города вылета (Россия + Казахстан)</div>
+          <div class="chips" id="cfgCitiesChips"></div>
+          <div class="cfg-warn" id="cfgCitiesWarn"></div>
+          <div class="fav-add-row">
+            <input class="inp" id="cfgCitySearch" type="text" placeholder="Поиск города для добавления (например: Тюмень, Самара, Шымкент)…">
+          </div>
+          <div class="cfg-city-sugs" id="cfgCitySugs"></div>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">📅 Окно вылета и длительность</div>
+          <div class="cfg-grid2">
+            <div class="cfg-fld">
+              <label for="cfgDateFrom">Вылет с</label>
+              <input class="inp" id="cfgDateFrom" type="date">
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgDateTo">Вылет по</label>
+              <input class="inp" id="cfgDateTo" type="date">
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgNightsFrom">Ночей от</label>
+              <input class="inp" id="cfgNightsFrom" type="number" min="1" max="30">
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgNightsTo">Ночей до</label>
+              <input class="inp" id="cfgNightsTo" type="number" min="1" max="30">
+            </div>
+          </div>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">👨‍👩‍👧‍👦 Состав семьи и возраст детей</div>
+          <div class="cfg-grid2">
+            <div class="cfg-fld">
+              <label for="cfgAdults">Взрослых (1–6)</label>
+              <input class="inp" id="cfgAdults" type="number" min="1" max="6">
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgChildAges">Возраст детей (через запятую)</label>
+              <input class="inp" id="cfgChildAges" type="text" placeholder="7, 13, 15 (пусто = без детей)">
+            </div>
+          </div>
+          <div class="hint" id="cfgFamilyPreview"></div>
+          <label class="soft-chk">
+            <input type="checkbox" id="cfgManualRoomsChk">
+            <span>Указать разбивку на 2 номера вручную</span>
+          </label>
+          <div class="cfg-grid2" id="cfgManualRoomsBox" style="display:none;">
+            <div class="cfg-fld">
+              <label for="cfgRoom1Inp">Номер 1 (взр:дети)</label>
+              <input class="inp" id="cfgRoom1Inp" type="text" placeholder="1:7,13">
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgRoom2Inp">Номер 2 (взр:дети)</label>
+              <input class="inp" id="cfgRoom2Inp" type="text" placeholder="1:15">
+            </div>
+          </div>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">🏖️ Общие фильтры пляжа и перелёта</div>
+          <div class="cfg-grid2">
+            <div class="cfg-fld">
+              <label for="cfgMaxBeach">Пляж не дальше</label>
+              <select id="cfgMaxBeach">
+                <option value="300">до 300 м</option>
+                <option value="500">до 500 м</option>
+                <option value="1000">до 1000 м</option>
+                <option value="1500">до 1500 м</option>
+                <option value="3000">до 3000 м</option>
+              </select>
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgMaxStops">Пересадок (макс.)</label>
+              <select id="cfgMaxStops">
+                <option value="0">0 — только прямые</option>
+                <option value="1">до 1 пересадки</option>
+                <option value="2">до 2 пересадок</option>
+              </select>
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgMaxLayover">Макс. стыковка</label>
+              <select id="cfgMaxLayover">
+                <option value="4">до 4 часов</option>
+                <option value="6">до 6 часов</option>
+                <option value="8">до 8 часов</option>
+                <option value="12">до 12 часов</option>
+              </select>
+            </div>
+            <div class="cfg-fld">
+              <label for="cfgMaxRoadKm">До аэропорта (Авиа+Отель)</label>
+              <select id="cfgMaxRoadKm">
+                <option value="100">до 100 км</option>
+                <option value="200">до 200 км</option>
+                <option value="400">до 400 км</option>
+              </select>
+            </div>
+          </div>
+          <label class="soft-chk">
+            <input type="checkbox" id="cfgNoShuttle">
+            <span>🚫 Исключать отели с шаттлом до пляжа при сборе</span>
+          </label>
+          <label class="soft-chk">
+            <input type="checkbox" id="cfgNoGulf">
+            <span>🛡️ Запретить пересадки в Персидском заливе (ОАЭ/Доха/Бахрейн…)</span>
+          </label>
+          <label class="soft-chk">
+            <input type="checkbox" id="cfgNoGds">
+            <span>🚫 Исключать PAC Group и GDS-сборщиков в Tourvisor</span>
+          </label>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">🌍 Фильтры по странам (звёзды, рейтинг, питание, номера)</div>
+          <div class="cfg-cn-list" id="cfgCountriesList"></div>
+        </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">🔑 GitHub Token и сохранение</div>
+          <div style="display:flex;gap:5px;">
+            <input class="inp" id="ghTokenInput" type="password" placeholder="Вставьте GitHub Token (хранится только на этом телефоне)">
+            <button class="pill-btn" id="clearTokenBtn" type="button">Очистить</button>
+          </div>
+          <div id="setStatus" class="status-msg"></div>
+          <div class="btn-row">
+            <button class="btn-main" id="saveAndRunBtn" type="button">🚀 Сохранить настройки и запустить сбор</button>
+            <button class="btn-save" id="saveOnlyBtn" type="button">💾 Сохранить в GitHub (на плановый сбор)</button>
+            <button class="btn-sec" id="runBothBtn" type="button">🔄 Запустить сбор без смены настроек</button>
+          </div>
+        </div>
       </div>
 
       <div class="set-card">
-        <div class="set-title">Обновление цен в 1 клик (Туры + Авиа)</div>
-        <div style="display:flex;gap:5px;">
-          <input class="inp" id="ghTokenInput" type="password" placeholder="Вставьте GitHub Token (хранится только на этом телефоне)">
-          <button class="pill-btn" id="clearTokenBtn" type="button">Очистить</button>
-        </div>
-        <div id="setStatus" class="status-msg"></div>
+        <div class="set-title">Приложение и отдельные разделы</div>
         <div class="btn-row">
-          <button class="btn-main" id="runBothBtn" type="button">🔄 Запустить сбор: Tourvisor + Aviasales</button>
-          <a class="btn-sec" href="../">⚙️ Настройки фильтров «Турвизор-В» (Туры) ↗</a>
-          <a class="btn-sec" href="../aviasales/">⚙️ Настройки «Авиасейлс-В» (Авиа + Отели) ↗</a>
           <button class="btn-sec" id="installPwaCardBtn" type="button">📲 Установить «{APP_NAME}» на экран (PWA)</button>
           <a class="btn-sec" href="./combo-v.apk" download="Tour-Avia-V.apk">📦 Скачать APK «{APP_NAME}» для Android (на почту / другой телефон)</a>
+          <a class="btn-sec" href="../">📦 Открыть отдельно «Турвизор-В» (Туры) ↗</a>
+          <a class="btn-sec" href="../aviasales/">✈️ Открыть отдельно «Авиасейлс-В» (Авиа + Отели) ↗</a>
         </div>
       </div>
     </section>
@@ -1926,9 +2114,12 @@ function renderHotels(run) {{
   const modeLabel = selectedCountry
     ? `${{selectedCountry}}${{selectedCountry === "Египет" ? " (🛡️ только тур ТО)" : " · Топ-4"}}`
     : "Лучшие по 4 странам";
+  const latestRun = APP.runs[APP.runs.length - 1] || null;
+  const diffCfg = !isLatest && run.cfg_sig && latestRun && latestRun.cfg_sig && run.cfg_sig !== latestRun.cfg_sig
+    ? ` <span style="color:#fde68a;font-weight:700">(${{esc(run.cfg_sig)}})</span>` : "";
   if (!isLatest) {{
     secBar.className = "section-bar hist";
-    secBar.innerHTML = `<span>📅 ${{esc(shortTs(run.timestamp_msk))}} · ${{esc(modeLabel)}}</span><button class="pill-btn" id="backLatestBtn" type="button">К последнему</button>`;
+    secBar.innerHTML = `<span>📅 ${{esc(shortTs(run.timestamp_msk))}} · ${{esc(modeLabel)}}${{diffCfg}}</span><button class="pill-btn" id="backLatestBtn" type="button">К последнему</button>`;
     document.getElementById("backLatestBtn").onclick = () => {{ selectedRunIdx = APP.runs.length - 1; renderDashboard(false); updateChartHighlight(); }};
   }} else {{
     secBar.className = "section-bar";
@@ -2702,19 +2893,571 @@ document.getElementById("resetScoreBtn").addEventListener("click", () => {{
   renderDashboard(false);
 }});
 
+// === ЕДИНЫЙ ЦЕНТР НАСТРОЕК (СИНХРОНИЗАЦИЯ settings.json + aviasales/settings.json) ===
+const ALL_MEALS = ["RO", "BB", "HB", "FB", "AI", "UAI"];
+const AV_MEALS = ["RO", "BB", "HB", "FB", "AI"];
+let cfgDraft = null;
+let cfgSyncState = "local"; // local | synced | pending
+let cfgAutoSyncedOnce = false;
+
+function b64EncodeUtf8(str) {{
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}}
+function b64DecodeUtf8(b64) {{
+  const bin = atob(String(b64 || "").replace(/\\s+/g, ""));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}}
+function ruToIso(ru) {{
+  const m = String(ru || "").trim().match(/^(\\d{{2}})\\.(\\d{{2}})\\.(\\d{{4}})$/);
+  return m ? `${{m[3]}}-${{m[2]}}-${{m[1]}}` : "";
+}}
+function isoToRu(iso) {{
+  const m = String(iso || "").trim().match(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})$/);
+  return m ? `${{m[3]}}.${{m[2]}}.${{m[1]}}` : "";
+}}
+function parseFamilyStr(str) {{
+  const s = String(str || "2:7,13,15").trim();
+  const parts = s.split(":");
+  const adults = Math.max(1, Math.min(6, parseInt(parts[0], 10) || 2));
+  const ages = (parts[1] || "")
+    .split(/[^0-9]+/)
+    .map((x) => parseInt(x, 10))
+    .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 17);
+  return {{ adults, ages }};
+}}
+function formatFamilyStr(adults, ages) {{
+  return `${{adults}}:${{(ages || []).join(",")}}`;
+}}
+function autoSplitRooms(adults, ages) {{
+  const sorted = (ages || []).slice().sort((a, b) => a - b);
+  if (adults <= 1) {{
+    return {{ room1: formatFamilyStr(adults, sorted), room2: "" }};
+  }}
+  const a1 = Math.ceil(adults / 2);
+  const a2 = adults - a1;
+  const k1 = Math.ceil(sorted.length / 2);
+  return {{
+    room1: formatFamilyStr(a1, sorted.slice(0, k1)),
+    room2: formatFamilyStr(a2, sorted.slice(k1)),
+  }};
+}}
+function buildDraftFromSettings(tvS, avS) {{
+  const tv = tvS || {{}};
+  const av = avS || {{}};
+  const fam = parseFamilyStr(tv.family_1room || av.family_1room || "2:7,13,15");
+  const autoR = autoSplitRooms(fam.adults, fam.ages);
+  const curR1 = tv.family_room1 || av.family_room1 || autoR.room1;
+  const curR2 = tv.family_room2 != null ? tv.family_room2 : (av.family_room2 != null ? av.family_room2 : autoR.room2);
+  const isManual = (curR1 !== autoR.room1 || curR2 !== autoR.room2);
+  const enabledSet = new Set(Array.isArray(tv.countries) && tv.countries.length ? tv.countries : APP.countries);
+  const tvCf = tv.country_filters || {{}};
+  const avCf = av.country_filters || {{}};
+  const countries = {{}};
+  APP.countries.forEach((cn) => {{
+    const tcf = tvCf[cn] || {{}};
+    const acf = avCf[cn] || {{}};
+    const mealsRaw = Array.isArray(tcf.meal) && tcf.meal.length ? tcf.meal : (Array.isArray(acf.meal) && acf.meal.length ? acf.meal : (cn === "Египет" ? ["AI", "UAI"] : ["BB", "HB", "FB", "AI", "UAI"]));
+    countries[cn] = {{
+      enabled: enabledSet.has(cn),
+      room_mode: tcf.room_mode || acf.room_mode || "both",
+      min_stars: Number(tcf.min_stars != null ? tcf.min_stars : (acf.min_stars || 0)),
+      min_rating: Number(tcf.min_rating != null ? tcf.min_rating : (acf.min_rating || 0)),
+      meal: mealsRaw.slice(),
+    }};
+  }});
+  return {{
+    departure_cities: Array.isArray(tv.departure_cities) ? tv.departure_cities.slice() : [],
+    date_from_iso: ruToIso(tv.date_from || av.date_from || "23.04.2027"),
+    date_to_iso: ruToIso(tv.date_to || av.date_to || "27.04.2027"),
+    nights_from: Number(tv.nights_from || av.nights_from || 10),
+    nights_to: Number(tv.nights_to || av.nights_to || 14),
+    adults: fam.adults,
+    child_ages_str: fam.ages.join(", "),
+    manual_rooms: isManual,
+    room1: curR1,
+    room2: curR2,
+    max_beach_m: Number(tv.max_beach_m || av.max_beach_m || 1000),
+    max_stops: Number(tv.max_stops != null ? tv.max_stops : (av.max_stops != null ? av.max_stops : 2)),
+    max_layover_hours: Number(tv.max_layover_hours || av.max_layover_hours || 8),
+    max_airport_road_km: Number(av.max_airport_road_km || 400),
+    exclude_shuttle_beaches: Boolean(tv.exclude_shuttle_beaches || av.exclude_shuttle_beaches),
+    exclude_persian_gulf_transit: tv.exclude_persian_gulf_transit !== false,
+    exclude_gds_packagers: tv.exclude_gds_packagers !== false,
+    countries,
+  }};
+}}
+
+function setSyncBadge(kind, text) {{
+  const el = document.getElementById("cfgSyncBadge");
+  if (!el) return;
+  el.className = "cfg-sync-pill" + (kind ? " " + kind : "");
+  el.textContent = text;
+}}
+
+function renderCfgCities() {{
+  if (!cfgDraft) return;
+  const wrap = document.getElementById("cfgCitiesChips");
+  const sugs = document.getElementById("cfgCitySugs");
+  const meta = document.getElementById("cfgCitiesMeta");
+  const warn = document.getElementById("cfgCitiesWarn");
+  const q = (document.getElementById("cfgCitySearch").value || "").trim().toLowerCase();
+  const sel = cfgDraft.departure_cities || [];
+  const selSet = new Set(sel);
+
+  wrap.innerHTML = "";
+  if (!sel.length) {{
+    wrap.innerHTML = `<span class="hint" style="color:#fca5a5;">Не выбран ни один город — добавьте ниже</span>`;
+  }} else {{
+    sel.forEach((c) => {{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn fav-on";
+      b.innerHTML = `${{esc(c)}} <span style="opacity:.75">✕</span>`;
+      b.onclick = () => {{
+        cfgDraft.departure_cities = cfgDraft.departure_cities.filter((x) => x !== c);
+        renderCfgCities();
+      }};
+      wrap.appendChild(b);
+    }});
+  }}
+
+  const estMin = Math.max(4, sel.length * 2);
+  meta.textContent = `Городов: ${{sel.length}} / 20 · сбор ~${{estMin}} мин`;
+  if (sel.length > 14) {{
+    warn.textContent = `⚠️ Выбрано ${{sel.length}} городов — полный прогон Tourvisor займёт ~${{estMin}}–${{estMin + 8}} мин. Для быстрого сбора лучше до 14 городов.`;
+    warn.className = "cfg-warn show";
+  }} else {{
+    warn.className = "cfg-warn";
+  }}
+
+  const cat = APP.city_catalog || {{}};
+  const allCommon = Array.isArray(cat.common) ? cat.common : [];
+  const popular = Array.isArray(cat.popular) ? cat.popular : [];
+  const pool = q
+    ? allCommon.filter((c) => !selSet.has(c) && c.toLowerCase().includes(q)).slice(0, 18)
+    : popular.filter((c) => !selSet.has(c)).concat(allCommon.filter((c) => !selSet.has(c) && !popular.includes(c))).slice(0, 14);
+
+  sugs.innerHTML = "";
+  if (!pool.length) {{
+    sugs.innerHTML = `<span class="hint">${{q ? "Город не найден в общем справочнике РФ/КЗ" : "Все популярные города уже выбраны"}}</span>`;
+  }} else {{
+    pool.forEach((c) => {{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-btn sug";
+      b.textContent = "+ " + c;
+      b.onclick = () => {{
+        if (cfgDraft.departure_cities.length >= 20) {{
+          showToast("Максимум 20 городов вылета");
+          return;
+        }}
+        if (!cfgDraft.departure_cities.includes(c)) {{
+          cfgDraft.departure_cities.push(c);
+          document.getElementById("cfgCitySearch").value = "";
+          renderCfgCities();
+        }}
+      }};
+      sugs.appendChild(b);
+    }});
+  }}
+}}
+
+function renderCfgFamilyPreview() {{
+  if (!cfgDraft) return;
+  const adults = Math.max(1, Math.min(6, parseInt(cfgDraft.adults, 10) || 2));
+  const ages = String(cfgDraft.child_ages_str || "")
+    .split(/[^0-9]+/)
+    .map((x) => parseInt(x, 10))
+    .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 17);
+  const f1 = formatFamilyStr(adults, ages);
+  const split = autoSplitRooms(adults, ages);
+  const r1 = cfgDraft.manual_rooms ? (cfgDraft.room1 || split.room1) : split.room1;
+  const r2 = cfgDraft.manual_rooms ? (cfgDraft.room2 || "") : split.room2;
+  const kidsTxt = ages.length ? `${{ages.length}} реб. (${{ages.join(", ")}} лет)` : "без детей";
+  const r2Txt = r2 ? `2 номера: [${{r1}}] + [${{r2}}]` : "только 1 номер";
+  document.getElementById("cfgFamilyPreview").textContent = `Итого: ${{adults}} взр. + ${{kidsTxt}} · 1 номер: [${{f1}}] · ${{r2Txt}}`;
+  document.getElementById("cfgManualRoomsBox").style.display = cfgDraft.manual_rooms ? "grid" : "none";
+  if (!cfgDraft.manual_rooms) {{
+    document.getElementById("cfgRoom1Inp").value = split.room1;
+    document.getElementById("cfgRoom2Inp").value = split.room2;
+  }}
+}}
+
+function renderCfgCountries() {{
+  if (!cfgDraft) return;
+  const wrap = document.getElementById("cfgCountriesList");
+  wrap.innerHTML = "";
+  APP.countries.forEach((cn) => {{
+    const cf = cfgDraft.countries[cn];
+    const card = document.createElement("div");
+    card.className = "cfg-cn-card" + (cf.enabled ? "" : " off");
+    const tag = cn === "Египет" ? `<span class="cfg-cn-tag">🛡️ только туроператоры</span>` : `<span class="cfg-cn-tag" style="background:rgba(16,185,129,0.16);color:#6ee7b7">Туры + Авиа</span>`;
+    card.innerHTML = `
+      <div class="cfg-cn-head">
+        <label class="cfg-cn-chk"><input type="checkbox" data-cn-en="${{esc(cn)}}" ${{cf.enabled ? "checked" : ""}}><span>${{esc(cn)}}</span></label>
+        ${{tag}}
+      </div>
+      <div class="cfg-grid2">
+        <div class="cfg-fld">
+          <label>Номера</label>
+          <select data-cn-rm="${{esc(cn)}}">
+            <option value="both" ${{cf.room_mode === "both" ? "selected" : ""}}>1 и 2 номера</option>
+            <option value="1room" ${{cf.room_mode === "1room" ? "selected" : ""}}>Только 1 номер</option>
+            <option value="2rooms" ${{cf.room_mode === "2rooms" ? "selected" : ""}}>Только 2 номера</option>
+          </select>
+        </div>
+        <div class="cfg-fld">
+          <label>Звёзды</label>
+          <select data-cn-st="${{esc(cn)}}">
+            <option value="0" ${{cf.min_stars === 0 ? "selected" : ""}}>Любые</option>
+            <option value="3" ${{cf.min_stars === 3 ? "selected" : ""}}>от 3★</option>
+            <option value="4" ${{cf.min_stars === 4 ? "selected" : ""}}>от 4★</option>
+            <option value="5" ${{cf.min_stars === 5 ? "selected" : ""}}>только 5★</option>
+          </select>
+        </div>
+        <div class="cfg-fld">
+          <label>Мин. рейтинг</label>
+          <select data-cn-rt="${{esc(cn)}}">
+            <option value="0" ${{cf.min_rating === 0 ? "selected" : ""}}>Любой</option>
+            <option value="3.5" ${{cf.min_rating === 3.5 ? "selected" : ""}}>≥ 3.5 / 7.0</option>
+            <option value="4" ${{cf.min_rating === 4 ? "selected" : ""}}>≥ 4.0 / 8.0</option>
+            <option value="4.3" ${{cf.min_rating === 4.3 ? "selected" : ""}}>≥ 4.3 / 8.6</option>
+            <option value="4.5" ${{cf.min_rating === 4.5 ? "selected" : ""}}>≥ 4.5 / 9.0</option>
+          </select>
+        </div>
+        <div class="cfg-fld">
+          <label>Питание</label>
+          <div class="cfg-meal-row" data-cn-meals="${{esc(cn)}}"></div>
+        </div>
+      </div>`;
+    const mWrap = card.querySelector(`[data-cn-meals="${{cn}}"]`);
+    ALL_MEALS.forEach((ml) => {{
+      const mb = document.createElement("button");
+      mb.type = "button";
+      const on = (cf.meal || []).includes(ml);
+      mb.className = "cfg-meal-btn" + (on ? " on" : "");
+      mb.textContent = ml;
+      mb.onclick = () => {{
+        const cur = cf.meal || [];
+        if (cur.includes(ml)) {{
+          if (cur.length <= 1) {{ showToast("Оставьте хотя бы 1 тип питания"); return; }}
+          cf.meal = cur.filter((x) => x !== ml);
+        }} else {{
+          cf.meal = cur.concat([ml]);
+        }}
+        renderCfgCountries();
+      }};
+      mWrap.appendChild(mb);
+    }});
+    card.querySelector(`[data-cn-en="${{cn}}"]`).addEventListener("change", (e) => {{ cf.enabled = e.target.checked; renderCfgCountries(); }});
+    card.querySelector(`[data-cn-rm="${{cn}}"]`).addEventListener("change", (e) => {{ cf.room_mode = e.target.value; }});
+    card.querySelector(`[data-cn-st="${{cn}}"]`).addEventListener("change", (e) => {{ cf.min_stars = parseInt(e.target.value, 10) || 0; }});
+    card.querySelector(`[data-cn-rt="${{cn}}"]`).addEventListener("change", (e) => {{ cf.min_rating = parseFloat(e.target.value) || 0; }});
+    wrap.appendChild(card);
+  }});
+}}
+
+function renderUnifiedEditor() {{
+  if (!cfgDraft) cfgDraft = buildDraftFromSettings(APP.tv_settings, APP.av_settings);
+  renderCfgCities();
+  document.getElementById("cfgDateFrom").value = cfgDraft.date_from_iso || "";
+  document.getElementById("cfgDateTo").value = cfgDraft.date_to_iso || "";
+  document.getElementById("cfgNightsFrom").value = cfgDraft.nights_from;
+  document.getElementById("cfgNightsTo").value = cfgDraft.nights_to;
+  document.getElementById("cfgAdults").value = cfgDraft.adults;
+  document.getElementById("cfgChildAges").value = cfgDraft.child_ages_str;
+  document.getElementById("cfgManualRoomsChk").checked = Boolean(cfgDraft.manual_rooms);
+  document.getElementById("cfgRoom1Inp").value = cfgDraft.room1 || "";
+  document.getElementById("cfgRoom2Inp").value = cfgDraft.room2 || "";
+  renderCfgFamilyPreview();
+
+  const setSel = (id, val) => {{
+    const el = document.getElementById(id);
+    if (!el) return;
+    const s = String(val);
+    if (Array.from(el.options).some((o) => o.value === s)) el.value = s;
+  }};
+  setSel("cfgMaxBeach", cfgDraft.max_beach_m);
+  setSel("cfgMaxStops", cfgDraft.max_stops);
+  setSel("cfgMaxLayover", cfgDraft.max_layover_hours);
+  setSel("cfgMaxRoadKm", cfgDraft.max_airport_road_km);
+  document.getElementById("cfgNoShuttle").checked = Boolean(cfgDraft.exclude_shuttle_beaches);
+  document.getElementById("cfgNoGulf").checked = Boolean(cfgDraft.exclude_persian_gulf_transit);
+  document.getElementById("cfgNoGds").checked = Boolean(cfgDraft.exclude_gds_packagers);
+  renderCfgCountries();
+}}
+
+async function syncLiveSettingsFromGitHub(silent) {{
+  const tok = (document.getElementById("ghTokenInput").value || localStorage.getItem(TOKEN_KEY) || "").trim();
+  if (!tok) {{
+    if (!silent) setStatus("err", "Сначала вставьте GitHub Token, чтобы загрузить живые настройки из GitHub.");
+    return;
+  }}
+  setSyncBadge("", "⏳ Загрузка из GitHub…");
+  const headers = {{ "Authorization": `Bearer ${{tok}}`, "Accept": "application/vnd.github+json" }};
+  try {{
+    const [rTv, rAv] = await Promise.all([
+      fetch(`https://api.github.com/repos/${{APP.repo}}/contents/settings.json?ref=main`, {{ headers, cache: "no-store" }}),
+      fetch(`https://api.github.com/repos/${{APP.repo}}/contents/aviasales/settings.json?ref=main`, {{ headers, cache: "no-store" }}),
+    ]);
+    if (!rTv.ok || !rAv.ok) throw new Error(`HTTP ${{rTv.status}}/${{rAv.status}}`);
+    const jTv = JSON.parse(b64DecodeUtf8((await rTv.json()).content));
+    const jAv = JSON.parse(b64DecodeUtf8((await rAv.json()).content));
+    APP.tv_settings = jTv;
+    APP.av_settings = jAv;
+    cfgDraft = buildDraftFromSettings(jTv, jAv);
+    cfgSyncState = "synced";
+    renderUnifiedEditor();
+    setSyncBadge("ok", "☁️ Живые настройки из GitHub");
+    if (!silent) showToast("☁️ Настройки синхронизированы с GitHub");
+  }} catch (e) {{
+    setSyncBadge("warn", "📦 Из последнего сбора");
+    if (!silent) setStatus("err", "Не удалось прочитать настройки из GitHub: " + e.message);
+  }}
+}}
+
+function validateDraft() {{
+  if (!cfgDraft) return "Форма не инициализирована.";
+  if (!cfgDraft.departure_cities || !cfgDraft.departure_cities.length) return "Выберите хотя бы 1 город вылета.";
+  if (cfgDraft.departure_cities.length > 20) return "Слишком много городов вылета (максимум 20).";
+  const enabledCns = APP.countries.filter((cn) => cfgDraft.countries[cn] && cfgDraft.countries[cn].enabled);
+  if (!enabledCns.length) return "Включите хотя бы 1 страну для мониторинга.";
+  if (!cfgDraft.date_from_iso || !cfgDraft.date_to_iso) return "Укажите даты вылета «с» и «по».";
+  const todayIso = new Date().toISOString().slice(0, 10);
+  if (cfgDraft.date_from_iso < todayIso) return "Дата вылета «с» не может быть в прошлом.";
+  if (cfgDraft.date_to_iso < cfgDraft.date_from_iso) return "Дата «вылет по» должна быть не раньше «вылет с».";
+  const diffDays = Math.round((new Date(cfgDraft.date_to_iso) - new Date(cfgDraft.date_from_iso)) / 86400000);
+  if (diffDays > 30) return "Окно вылета слишком широкое (максимум 30 дней).";
+  const nf = parseInt(cfgDraft.nights_from, 10);
+  const nt = parseInt(cfgDraft.nights_to, 10);
+  if (!nf || !nt || nf < 1 || nt > 30 || nf > nt) return "Проверьте количество ночей (от 1 до 30, «от» ≤ «до»).";
+  const ad = parseInt(cfgDraft.adults, 10);
+  if (!ad || ad < 1 || ad > 6) return "Укажите от 1 до 6 взрослых.";
+  const rawAges = String(cfgDraft.child_ages_str || "").trim();
+  const ages = rawAges ? rawAges.split(/[^0-9]+/).filter(Boolean).map((x) => parseInt(x, 10)) : [];
+  if (ages.some((a) => Number.isNaN(a) || a < 0 || a > 17)) return "Возраст каждого ребёнка должен быть от 0 до 17 лет.";
+  if (ad + ages.length > 9) return "Суммарный состав семьи не должен превышать 9 человек.";
+  if (cfgDraft.manual_rooms) {{
+    const rx = /^\\d+:(\\d+(,\\d+)*)?$/;
+    if (!rx.test((cfgDraft.room1 || "").trim())) return "Неверный формат Номера 1 (пример: 1:7,13).";
+    if ((cfgDraft.room2 || "").trim() && !rx.test((cfgDraft.room2 || "").trim())) return "Неверный формат Номера 2 (пример: 1:15).";
+  }}
+  for (const cn of enabledCns) {{
+    if (!(cfgDraft.countries[cn].meal || []).length) return `Выберите хотя бы 1 тип питания для страны «${{cn}}».`;
+  }}
+  return null;
+}}
+
+async function updateGithubJsonFile(path, tok, mutator, commitMsg) {{
+  const url = `https://api.github.com/repos/${{APP.repo}}/contents/${{path}}`;
+  const headers = {{
+    "Authorization": `Bearer ${{tok}}`,
+    "Accept": "application/vnd.github+json",
+    "Content-Type": "application/json",
+  }};
+  for (let attempt = 1; attempt <= 2; attempt++) {{
+    const gRes = await fetch(`${{url}}?ref=main`, {{ headers, cache: "no-store" }});
+    if (!gRes.ok) throw new Error(`${{path}} GET: HTTP ${{gRes.status}}`);
+    const gJson = await gRes.json();
+    const curObj = JSON.parse(b64DecodeUtf8(gJson.content));
+    const nextObj = mutator(curObj);
+    const bodyStr = JSON.stringify(nextObj, null, 2) + "\\n";
+    const pRes = await fetch(url, {{
+      method: "PUT",
+      headers,
+      body: JSON.stringify({{ message: commitMsg, content: b64EncodeUtf8(bodyStr), sha: gJson.sha, branch: "main" }}),
+    }});
+    if (pRes.status === 409 && attempt === 1) {{
+      await new Promise((r) => setTimeout(r, 2000));
+      continue;
+    }}
+    if (!pRes.ok) throw new Error(`${{path}} PUT: HTTP ${{pRes.status}}`);
+    return nextObj;
+  }}
+}}
+
+async function triggerBothWorkflows(tok) {{
+  for (const wf of ["aviasales.yml", "monitor.yml"]) {{
+    const res = await fetch(`https://api.github.com/repos/${{APP.repo}}/actions/workflows/${{wf}}/dispatches`, {{
+      method: "POST",
+      headers: {{ "Authorization": `Bearer ${{tok}}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" }},
+      body: JSON.stringify({{ ref: "main" }}),
+    }});
+    if (!res.ok) throw new Error(`${{wf}}: HTTP ${{res.status}}`);
+  }}
+}}
+
+async function saveUnifiedSettings(triggerRuns) {{
+  const tok = document.getElementById("ghTokenInput").value.trim();
+  if (!tok) {{
+    setStatus("err", "Укажите GitHub Token, чтобы сохранить настройки с телефона.");
+    return;
+  }}
+  localStorage.setItem(TOKEN_KEY, tok);
+  const err = validateDraft();
+  if (err) {{
+    setStatus("err", "Проверьте настройки: " + err);
+    return;
+  }}
+
+  const adults = parseInt(cfgDraft.adults, 10);
+  const ages = String(cfgDraft.child_ages_str || "").trim()
+    ? String(cfgDraft.child_ages_str).split(/[^0-9]+/).filter(Boolean).map((x) => parseInt(x, 10))
+    : [];
+  const f1 = formatFamilyStr(adults, ages);
+  const autoSplit = autoSplitRooms(adults, ages);
+  const r1 = cfgDraft.manual_rooms ? cfgDraft.room1.trim() : autoSplit.room1;
+  const r2 = cfgDraft.manual_rooms ? cfgDraft.room2.trim() : autoSplit.room2;
+  const dFromRu = isoToRu(cfgDraft.date_from_iso);
+  const dToRu = isoToRu(cfgDraft.date_to_iso);
+  const nFrom = parseInt(cfgDraft.nights_from, 10);
+  const nTo = parseInt(cfgDraft.nights_to, 10);
+  const enabledAll = APP.countries.filter((cn) => cfgDraft.countries[cn] && cfgDraft.countries[cn].enabled);
+  const enabledAv = enabledAll.filter((cn) => cn !== "Египет");
+  const cat = APP.city_catalog || {{}};
+  const tvAllowed = new Set([].concat(cat.common || [], cat.tv_only || []));
+  const avAllowed = new Set([].concat(cat.common || [], cat.av_only || []));
+  const citiesTv = tvAllowed.size ? cfgDraft.departure_cities.filter((c) => tvAllowed.has(c)) : cfgDraft.departure_cities.slice();
+  const citiesAv = avAllowed.size ? cfgDraft.departure_cities.filter((c) => avAllowed.has(c)) : cfgDraft.departure_cities.slice();
+
+  const bSave = document.getElementById("saveOnlyBtn");
+  const bSaveRun = document.getElementById("saveAndRunBtn");
+  const bRun = document.getElementById("runBothBtn");
+  bSave.disabled = bSaveRun.disabled = bRun.disabled = true;
+  setStatus("info", "Сохраняю настройки в settings.json и aviasales/settings.json…");
+
+  try {{
+    const nextTv = await updateGithubJsonFile("settings.json", tok, (cur) => {{
+      const out = Object.assign({{}}, cur);
+      out.countries = enabledAll;
+      out.departure_cities = citiesTv.length ? citiesTv : cfgDraft.departure_cities.slice();
+      out.date_from = dFromRu;
+      out.date_to = dToRu;
+      out.nights_from = nFrom;
+      out.nights_to = nTo;
+      out.family_1room = f1;
+      out.family_room1 = r1;
+      out.family_room2 = r2;
+      out.max_beach_m = parseInt(cfgDraft.max_beach_m, 10) || 1000;
+      out.exclude_shuttle_beaches = Boolean(cfgDraft.exclude_shuttle_beaches);
+      out.exclude_persian_gulf_transit = Boolean(cfgDraft.exclude_persian_gulf_transit);
+      out.exclude_gds_packagers = Boolean(cfgDraft.exclude_gds_packagers);
+      out.max_stops = parseInt(cfgDraft.max_stops, 10);
+      out.max_layover_hours = parseInt(cfgDraft.max_layover_hours, 10) || 8;
+      out.favorites = {{
+        cities: (favorites.cities || []).slice(),
+        resorts: (favorites.resorts || []).slice(),
+        airlines: (favorites.airlines || []).slice(),
+        direct_only: Boolean(favorites.direct_only),
+        single_airline: Boolean(favorites.single_airline),
+      }};
+      out.country_filters = Object.assign({{}}, cur.country_filters || {{}});
+      APP.countries.forEach((cn) => {{
+        const src = cfgDraft.countries[cn];
+        out.country_filters[cn] = Object.assign({{}}, out.country_filters[cn] || {{}}, {{
+          room_mode: src.room_mode,
+          meal: src.meal.slice(),
+          min_stars: src.min_stars,
+          min_rating: src.min_rating,
+        }});
+      }});
+      return out;
+    }}, "Тур+Авиа-В: обновление настроек Tourvisor с телефона");
+
+    const nextAv = await updateGithubJsonFile("aviasales/settings.json", tok, (cur) => {{
+      const out = Object.assign({{}}, cur);
+      out.countries = enabledAv;
+      out.departure_cities = citiesAv.length ? citiesAv : cfgDraft.departure_cities.slice();
+      out.date_from = dFromRu;
+      out.date_to = dToRu;
+      out.nights_from = nFrom;
+      out.nights_to = nTo;
+      out.family_1room = f1;
+      out.family_room1 = r1;
+      out.family_room2 = r2;
+      out.max_beach_m = parseInt(cfgDraft.max_beach_m, 10) || 1000;
+      out.max_airport_road_km = parseInt(cfgDraft.max_airport_road_km, 10) || 400;
+      out.exclude_shuttle_beaches = Boolean(cfgDraft.exclude_shuttle_beaches);
+      out.exclude_persian_gulf_transit = Boolean(cfgDraft.exclude_persian_gulf_transit);
+      out.max_stops = parseInt(cfgDraft.max_stops, 10);
+      out.max_layover_hours = parseInt(cfgDraft.max_layover_hours, 10) || 8;
+      out.country_filters = Object.assign({{}}, cur.country_filters || {{}});
+      ["Вьетнам", "Таиланд", "Гоа"].forEach((cn) => {{
+        const src = cfgDraft.countries[cn];
+        let avMeals = src.meal.filter((m) => AV_MEALS.includes(m));
+        if (!avMeals.length && src.meal.includes("UAI")) avMeals = ["AI"];
+        if (!avMeals.length) avMeals = ["RO", "BB", "HB", "FB", "AI"];
+        out.country_filters[cn] = Object.assign({{}}, out.country_filters[cn] || {{}}, {{
+          room_mode: src.room_mode,
+          meal: avMeals,
+          min_stars: src.min_stars,
+          min_rating: src.min_rating,
+        }});
+      }});
+      return out;
+    }}, "Тур+Авиа-В: обновление настроек Aviasales с телефона");
+
+    APP.tv_settings = nextTv;
+    APP.av_settings = nextAv;
+    cfgDraft = buildDraftFromSettings(nextTv, nextAv);
+    renderUnifiedEditor();
+
+    if (triggerRuns) {{
+      setStatus("info", "Настройки сохранены! Запускаю сборщики (Aviasales + Tourvisor)…");
+      await triggerBothWorkflows(tok);
+      setSyncBadge("ok", "☁️ Сохранено + сбор запущен");
+      setStatus("ok", "Настройки сохранены в оба файла и оба сборщика запущены! Авиасейлс обновится через ~3 мин, Tourvisor через ~20–25 мин.");
+    }} else {{
+      setSyncBadge("warn", "⏳ Сохранено в GitHub (ждёт планового сбора)");
+      setStatus("ok", "Настройки сохранены в GitHub (settings.json + aviasales/settings.json). Они применятся автоматически при следующем плановом сборе!");
+    }}
+  }} catch (e) {{
+    setStatus("err", "Ошибка сохранения: " + e.message);
+  }} finally {{
+    bSave.disabled = bSaveRun.disabled = bRun.disabled = false;
+  }}
+}}
+
 function renderSettingsView() {{
   renderFavEditor();
   renderScoreEditor();
-  const cWrap = document.getElementById("activeCitiesView");
-  const cities = (APP.tv_settings && APP.tv_settings.departure_cities) || [];
-  cWrap.innerHTML = cities.map((c) => `<span class="chip">${{esc(c)}}</span>`).join("");
-  const d1 = (APP.tv_settings && APP.tv_settings.date_from) || "23.04.2027";
-  const d2 = (APP.tv_settings && APP.tv_settings.date_to) || "27.04.2027";
-  const n1 = (APP.tv_settings && APP.tv_settings.nights_from) || 10;
-  const n2 = (APP.tv_settings && APP.tv_settings.nights_to) || 14;
-  document.getElementById("datesSummary").textContent = `Окно вылета: ${{d1}} – ${{d2}} (${{n1}}–${{n2}} ночей) · Состав: 2 взр + 3 реб (7, 13, 15) · Пляж ≤ ${{(APP.tv_settings && APP.tv_settings.max_beach_m) || 1000}} м.`;
-  document.getElementById("ghTokenInput").value = localStorage.getItem(TOKEN_KEY) || "";
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  document.getElementById("ghTokenInput").value = tok;
+  renderUnifiedEditor();
+  if (tok && !cfgAutoSyncedOnce) {{
+    cfgAutoSyncedOnce = true;
+    syncLiveSettingsFromGitHub(true);
+  }}
 }}
+
+document.getElementById("cfgSyncGhBtn").addEventListener("click", () => syncLiveSettingsFromGitHub(false));
+document.getElementById("cfgCitySearch").addEventListener("input", renderCfgCities);
+document.getElementById("cfgDateFrom").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.date_from_iso = e.target.value; }});
+document.getElementById("cfgDateTo").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.date_to_iso = e.target.value; }});
+document.getElementById("cfgNightsFrom").addEventListener("input", (e) => {{ if (cfgDraft) cfgDraft.nights_from = parseInt(e.target.value, 10) || 1; }});
+document.getElementById("cfgNightsTo").addEventListener("input", (e) => {{ if (cfgDraft) cfgDraft.nights_to = parseInt(e.target.value, 10) || 1; }});
+document.getElementById("cfgAdults").addEventListener("input", (e) => {{ if (cfgDraft) {{ cfgDraft.adults = parseInt(e.target.value, 10) || 1; renderCfgFamilyPreview(); }} }});
+document.getElementById("cfgChildAges").addEventListener("input", (e) => {{ if (cfgDraft) {{ cfgDraft.child_ages_str = e.target.value; renderCfgFamilyPreview(); }} }});
+document.getElementById("cfgManualRoomsChk").addEventListener("change", (e) => {{ if (cfgDraft) {{ cfgDraft.manual_rooms = e.target.checked; renderCfgFamilyPreview(); }} }});
+document.getElementById("cfgRoom1Inp").addEventListener("input", (e) => {{ if (cfgDraft) {{ cfgDraft.room1 = e.target.value; renderCfgFamilyPreview(); }} }});
+document.getElementById("cfgRoom2Inp").addEventListener("input", (e) => {{ if (cfgDraft) {{ cfgDraft.room2 = e.target.value; renderCfgFamilyPreview(); }} }});
+document.getElementById("cfgMaxBeach").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.max_beach_m = parseInt(e.target.value, 10) || 1000; }});
+document.getElementById("cfgMaxStops").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.max_stops = parseInt(e.target.value, 10); }});
+document.getElementById("cfgMaxLayover").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.max_layover_hours = parseInt(e.target.value, 10) || 8; }});
+document.getElementById("cfgMaxRoadKm").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.max_airport_road_km = parseInt(e.target.value, 10) || 400; }});
+document.getElementById("cfgNoShuttle").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.exclude_shuttle_beaches = e.target.checked; }});
+document.getElementById("cfgNoGulf").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.exclude_persian_gulf_transit = e.target.checked; }});
+document.getElementById("cfgNoGds").addEventListener("change", (e) => {{ if (cfgDraft) cfgDraft.exclude_gds_packagers = e.target.checked; }});
+
+document.getElementById("ghTokenInput").addEventListener("change", (e) => {{
+  const t = (e.target.value || "").trim();
+  if (t) {{ localStorage.setItem(TOKEN_KEY, t); showToast("🔑 Токен сохранён в памяти телефона"); }}
+}});
 
 document.getElementById("clearTokenBtn").addEventListener("click", () => {{
   localStorage.removeItem(TOKEN_KEY);
@@ -2728,6 +3471,9 @@ function setStatus(kind, msg) {{
   el.textContent = msg;
 }}
 
+document.getElementById("saveOnlyBtn").addEventListener("click", () => saveUnifiedSettings(false));
+document.getElementById("saveAndRunBtn").addEventListener("click", () => saveUnifiedSettings(true));
+
 document.getElementById("runBothBtn").addEventListener("click", async () => {{
   const tok = document.getElementById("ghTokenInput").value.trim();
   if (!tok) {{
@@ -2737,16 +3483,9 @@ document.getElementById("runBothBtn").addEventListener("click", async () => {{
   localStorage.setItem(TOKEN_KEY, tok);
   const btn = document.getElementById("runBothBtn");
   btn.disabled = true;
-  setStatus("info", "Запускаю оба сборщика (monitor.yml + aviasales.yml)…");
+  setStatus("info", "Запускаю оба сборщика (aviasales.yml + monitor.yml)…");
   try {{
-    for (const wf of ["monitor.yml", "aviasales.yml"]) {{
-      const res = await fetch(`https://api.github.com/repos/${{APP.repo}}/actions/workflows/${{wf}}/dispatches`, {{
-        method: "POST",
-        headers: {{ "Authorization": `Bearer ${{tok}}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" }},
-        body: JSON.stringify({{ ref: "main" }})
-      }});
-      if (!res.ok) throw new Error(`${{wf}}: HTTP ${{res.status}}`);
-    }}
+    await triggerBothWorkflows(tok);
     setStatus("ok", "Оба сборщика запущены! Сайт и «Тур+Авиа-В» обновятся автоматически (Авиасейлс ~3 мин, Tourvisor ~20–25 мин).");
   }} catch (e) {{
     setStatus("err", "Ошибка запуска: " + e.message);

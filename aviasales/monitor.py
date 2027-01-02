@@ -1624,6 +1624,7 @@ def main():
             "date_to": settings["date_to"],
             "nights_from": settings["nights_from"],
             "nights_to": settings["nights_to"],
+            "family_1room": settings.get("family_1room", ""),
             "max_airport_road_km": settings["max_airport_road_km"],
             "max_beach_m": settings["max_beach_m"],
             "departure_cities_count": len(settings["departure_cities"]),
