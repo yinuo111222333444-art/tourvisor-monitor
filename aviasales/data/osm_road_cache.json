@@ -76,5 +76,23 @@
     "road_between": true,
     "road_name": "Nguyễn Đình Chiểu",
     "highway": "primary"
+  },
+  "7.8502,98.2929": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "ถนนสิริราชย์",
+    "highway": "secondary"
+  },
+  "12.2375,109.1942": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "Hùng Vương",
+    "highway": "tertiary"
+  },
+  "12.2368,109.1955": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "Trần Phú",
+    "highway": "primary"
   }
 }
