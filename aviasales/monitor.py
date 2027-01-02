@@ -338,10 +338,11 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
         except Exception:
             pass
 
-    # Собираем сырые кандидаты: (dep_iso, ret_iso, price_1, stops_fwd, stops_rev, is_roundtrip)
+    # Собираем сырые кандидаты: ключ (dep_iso, ret_iso, is_verified_direct),
+    # чтобы дешёвые стыковочные рейсы никогда не затирали реальные прямые (direct=true)!
     raw_candidates = {}
 
-    def _register_candidate(dep_iso, ret_iso, price_1, stops_fwd, stops_rev, is_rt):
+    def _register_candidate(dep_iso, ret_iso, price_1, stops_fwd, stops_rev, is_rt, is_verified_direct=False):
         try:
             dep_d = date.fromisoformat(dep_iso)
             ret_d = date.fromisoformat(ret_iso)
@@ -357,9 +358,9 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
         if stops_per_leg > max_stops:
             return
 
-        key = (dep_iso, ret_iso)
+        key = (dep_iso, ret_iso, bool(is_verified_direct and stops_per_leg == 0))
         prev = raw_candidates.get(key)
-        # Если уже есть единый RT билет на эти даты, не заменяем его составным one-way,
+        # Если уже есть единый RT билет этого типа на эти даты, не заменяем его составным one-way,
         # а среди одного типа выбираем более дешёвый или с меньшим числом пересадок
         if prev:
             if prev["is_rt"] and not is_rt:
@@ -379,128 +380,210 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
             "stops_per_leg": stops_per_leg,
             "total_transfers": stops_fwd + stops_rev,
             "is_rt": is_rt,
+            "is_verified_direct": bool(is_verified_direct and stops_per_leg == 0),
         }
 
     # 1) Единые рейсы туда-обратно (one_way=false):
-    # запрашиваем и без фильтра return_date (не пропускает прямые), и с return_date_min/max (не обрезается лимитом выдачи)
-    # Для городов Казахстана дополнительно опрашиваем рынок market=kz (в RUB)
+    # КРИТИЧНО: API Aviasales price_matrix при direct=false часто ошибочно отдаёт number_of_changes=0
+    # для стыковочных билетов (например, Air Arabia через Шарджу за 44 т.₽ вместо прямого Air Astana за 67 т.₽).
+    # Поэтому СНАЧАЛА запрашиваем strictly direct=true и сохраняем эталонную карту прямых цен verified_direct_rt!
     ret_min = d_from + timedelta(days=n_from + 1)
     ret_max = d_to + timedelta(days=n_to + 1)
     markets = ["ru", "kz"] if origin_iata in C.KZ_ORIGIN_IATAS else ["ru"]
-    rt_queries = []
+
+    verified_direct_rt = {}
     for mkt in markets:
-        if max_stops > 0:
-            rt_queries.append((mkt, False, False))
-            rt_queries.append((mkt, False, True))
-            if mkt == "ru":
-                rt_queries.append((mkt, True, False))
-        else:
-            rt_queries.append((mkt, True, False))
-
-    for mkt, is_direct, use_ret_window in rt_queries:
-        if delay > 0:
-            time.sleep(delay * 0.2)
-        params = {
-            "origin": origin_iata,
-            "destination": dest_iata,
-            "depart_date_min": d_from.isoformat(),
-            "depart_date_max": d_to.isoformat(),
-            "one_way": "false",
-            "currency": "rub",
-            "market": mkt,
-            "direct": "true" if is_direct else "false",
-        }
-        if use_ret_window:
-            params["return_date_min"] = ret_min.isoformat()
-            params["return_date_max"] = ret_max.isoformat()
-        try:
-            r = session.get(
-                C.AVIASALES_PRICE_MATRIX_URL,
-                params=params,
-                headers=C.HTTP_HEADERS,
-                timeout=18,
-            )
-            if r.status_code != 200:
-                continue
-            arr = r.json()
-            if not isinstance(arr, list):
-                continue
-        except Exception:
-            continue
-
-        for row in arr:
-            dep_iso = str(row.get("depart_date") or "")[:10]
-            ret_iso = str(row.get("return_date") or "")[:10]
-            val = row.get("value")
-            if not dep_iso or not ret_iso or not val:
-                continue
-            raw_ch = int(row.get("number_of_changes") or 0)
-            s_fwd = 0 if raw_ch == 0 else (raw_ch // 2 if raw_ch > 1 else 1)
-            s_rev = 0 if raw_ch == 0 else (raw_ch - s_fwd)
-            _register_candidate(dep_iso, ret_iso, float(val), s_fwd, s_rev, is_rt=True)
-
-    # 2) Перекрёстный перебор дат через one_way=true (туда + обратно) — закрывает пробелы в кэше RT
-    ow_out, ow_ret = [], []
-    for mkt in markets:
-        try:
+        for use_ret_window in (False, True):
             if delay > 0:
                 time.sleep(delay * 0.2)
-            r_out = session.get(
-                C.AVIASALES_PRICE_MATRIX_URL,
-                params={
+            params = {
+                "origin": origin_iata,
+                "destination": dest_iata,
+                "depart_date_min": d_from.isoformat(),
+                "depart_date_max": d_to.isoformat(),
+                "one_way": "false",
+                "currency": "rub",
+                "market": mkt,
+                "direct": "true",
+            }
+            if use_ret_window:
+                params["return_date_min"] = ret_min.isoformat()
+                params["return_date_max"] = ret_max.isoformat()
+            try:
+                r = session.get(
+                    C.AVIASALES_PRICE_MATRIX_URL,
+                    params=params,
+                    headers=C.HTTP_HEADERS,
+                    timeout=18,
+                )
+                if r.status_code != 200:
+                    continue
+                arr = r.json()
+                if not isinstance(arr, list):
+                    continue
+            except Exception:
+                continue
+
+            for row in arr:
+                dep_iso = str(row.get("depart_date") or "")[:10]
+                ret_iso = str(row.get("return_date") or "")[:10]
+                val = row.get("value")
+                if not dep_iso or not ret_iso or not val:
+                    continue
+                fval = float(val)
+                dk = (dep_iso, ret_iso)
+                if dk not in verified_direct_rt or fval < verified_direct_rt[dk]:
+                    verified_direct_rt[dk] = fval
+                _register_candidate(dep_iso, ret_iso, fval, 0, 0, is_rt=True, is_verified_direct=True)
+
+    # Теперь запрашиваем стыковочные/все рейсы (direct=false), если max_stops > 0.
+    # Любая строка с number_of_changes==0 из direct=false, которая дешевле реального прямого (или прямого нет),
+    # принудительно помечается как стыковочная (1 пересадка), чтобы не обманывать пользователя и фильтр ОАЭ!
+    if max_stops > 0:
+        for mkt in markets:
+            for use_ret_window in (False, True):
+                if delay > 0:
+                    time.sleep(delay * 0.2)
+                params = {
                     "origin": origin_iata,
                     "destination": dest_iata,
                     "depart_date_min": d_from.isoformat(),
                     "depart_date_max": d_to.isoformat(),
-                    "one_way": "true",
+                    "one_way": "false",
                     "currency": "rub",
                     "market": mkt,
-                    "direct": "true" if max_stops == 0 else "false",
-                },
-                headers=C.HTTP_HEADERS,
-                timeout=15,
-            )
-            if r_out.status_code == 200 and isinstance(r_out.json(), list):
-                ow_out.extend(r_out.json())
-        except Exception:
-            pass
+                    "direct": "false",
+                }
+                if use_ret_window:
+                    params["return_date_min"] = ret_min.isoformat()
+                    params["return_date_max"] = ret_max.isoformat()
+                try:
+                    r = session.get(
+                        C.AVIASALES_PRICE_MATRIX_URL,
+                        params=params,
+                        headers=C.HTTP_HEADERS,
+                        timeout=18,
+                    )
+                    if r.status_code != 200:
+                        continue
+                    arr = r.json()
+                    if not isinstance(arr, list):
+                        continue
+                except Exception:
+                    continue
 
-    if ow_out:
-        for mkt in markets:
+                for row in arr:
+                    dep_iso = str(row.get("depart_date") or "")[:10]
+                    ret_iso = str(row.get("return_date") or "")[:10]
+                    val = row.get("value")
+                    if not dep_iso or not ret_iso or not val:
+                        continue
+                    fval = float(val)
+                    raw_ch = int(row.get("number_of_changes") or 0)
+                    dir_ref = verified_direct_rt.get((dep_iso, ret_iso))
+                    if raw_ch == 0:
+                        if dir_ref is not None and fval >= dir_ref * 0.96:
+                            # Уже учтено как проверенный прямой рейс
+                            continue
+                        # Баг кэша Aviasales price_matrix: число пересадок пришло 0, но билет стыковочный!
+                        s_fwd, s_rev = 1, 1
+                    else:
+                        s_fwd = raw_ch // 2 if raw_ch > 1 else 1
+                        s_rev = raw_ch - s_fwd
+                    _register_candidate(dep_iso, ret_iso, fval, s_fwd, s_rev, is_rt=True, is_verified_direct=False)
+
+    # 2) Перекрёстный перебор дат через one_way=true (туда + обратно) — закрывает пробелы в кэше RT
+    ow_out, ow_ret = [], []
+    ow_dir_out, ow_dir_ret = {}, {}
+    for mkt in markets:
+        for is_d in (("true",) if max_stops == 0 else ("true", "false")):
             try:
-                r_ret = session.get(
+                if delay > 0:
+                    time.sleep(delay * 0.15)
+                r_out = session.get(
                     C.AVIASALES_PRICE_MATRIX_URL,
                     params={
-                        "origin": dest_iata,
-                        "destination": origin_iata,
-                        "depart_date_min": ret_min.isoformat(),
-                        "depart_date_max": ret_max.isoformat(),
+                        "origin": origin_iata,
+                        "destination": dest_iata,
+                        "depart_date_min": d_from.isoformat(),
+                        "depart_date_max": d_to.isoformat(),
                         "one_way": "true",
                         "currency": "rub",
                         "market": mkt,
-                        "direct": "true" if max_stops == 0 else "false",
+                        "direct": is_d,
                     },
                     headers=C.HTTP_HEADERS,
                     timeout=15,
                 )
-                if r_ret.status_code == 200 and isinstance(r_ret.json(), list):
-                    ow_ret.extend(r_ret.json())
+                if r_out.status_code == 200 and isinstance(r_out.json(), list):
+                    for row in r_out.json():
+                        row["_from_direct"] = (is_d == "true")
+                        ow_out.append(row)
+                        if is_d == "true" and row.get("depart_date") and row.get("value"):
+                            d1 = str(row["depart_date"])[:10]
+                            v1 = float(row["value"])
+                            if d1 not in ow_dir_out or v1 < ow_dir_out[d1]:
+                                ow_dir_out[d1] = v1
             except Exception:
                 pass
+
+    if ow_out:
+        for mkt in markets:
+            for is_d in (("true",) if max_stops == 0 else ("true", "false")):
+                try:
+                    r_ret = session.get(
+                        C.AVIASALES_PRICE_MATRIX_URL,
+                        params={
+                            "origin": dest_iata,
+                            "destination": origin_iata,
+                            "depart_date_min": ret_min.isoformat(),
+                            "depart_date_max": ret_max.isoformat(),
+                            "one_way": "true",
+                            "currency": "rub",
+                            "market": mkt,
+                            "direct": is_d,
+                        },
+                        headers=C.HTTP_HEADERS,
+                        timeout=15,
+                    )
+                    if r_ret.status_code == 200 and isinstance(r_ret.json(), list):
+                        for row in r_ret.json():
+                            row["_from_direct"] = (is_d == "true")
+                            ow_ret.append(row)
+                            if is_d == "true" and row.get("depart_date") and row.get("value"):
+                                d2 = str(row["depart_date"])[:10]
+                                v2 = float(row["value"])
+                                if d2 not in ow_dir_ret or v2 < ow_dir_ret[d2]:
+                                    ow_dir_ret[d2] = v2
+                except Exception:
+                    pass
 
     for o in ow_out:
         d1 = str(o.get("depart_date") or "")[:10]
         v1 = o.get("value")
-        s1 = int(o.get("number_of_changes") or 0)
-        if not d1 or not v1 or s1 > max_stops:
+        if not d1 or not v1:
+            continue
+        fv1 = float(v1)
+        s1 = 0 if o.get("_from_direct") else int(o.get("number_of_changes") or 0)
+        if not o.get("_from_direct") and s1 == 0:
+            if d1 not in ow_dir_out or fv1 < ow_dir_out[d1] * 0.96:
+                s1 = 1
+        if s1 > max_stops:
             continue
         for b in ow_ret:
             d2 = str(b.get("depart_date") or "")[:10]
             v2 = b.get("value")
-            s2 = int(b.get("number_of_changes") or 0)
-            if not d2 or not v2 or s2 > max_stops:
+            if not d2 or not v2:
                 continue
-            _register_candidate(d1, d2, float(v1) + float(v2), s1, s2, is_rt=False)
+            fv2 = float(v2)
+            s2 = 0 if b.get("_from_direct") else int(b.get("number_of_changes") or 0)
+            if not b.get("_from_direct") and s2 == 0:
+                if d2 not in ow_dir_ret or fv2 < ow_dir_ret[d2] * 0.96:
+                    s2 = 1
+            if s2 > max_stops:
+                continue
+            is_vdir = bool(o.get("_from_direct") and b.get("_from_direct") and s1 == 0 and s2 == 0)
+            _register_candidate(d1, d2, fv1 + fv2, s1, s2, is_rt=False, is_verified_direct=is_vdir)
 
     ap_name = C.ALL_AIRPORT_META[dest_iata]["name"]
     results = []
@@ -515,10 +598,16 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
         stops_per_leg = cand["stops_per_leg"]
         raw_changes = cand["total_transfers"]
         is_rt = cand["is_rt"]
+        is_vdir = cand["is_verified_direct"]
 
+        # Калибровка групповой надбавки (5 мест):
+        # На проверенных прямых регулярных рейсах (Air Astana / Аэрофлот) тарифный класс глубже
+        # (по факту 5 мест почти равны 5× кэшу 1 взр.), а на стыковочных лоукостерах (Air Arabia и др.)
+        # покупка 5 мест обычно поднимает цену на +25% и выше.
+        eff_markup = 0.0 if is_vdir else max(group_markup_pct, 25.0)
         total_rub, base_5pax_rub, bag_extra_rub, pax_breakdown = _calc_family_flight_price(
             price_1, pax, child_ratio,
-            group_markup_pct=group_markup_pct,
+            group_markup_pct=eff_markup,
             bag_pieces=bag_pieces,
             bag_price_rub=bag_price_rub,
         )
@@ -530,7 +619,8 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
         tp_hit = tp_map.get((dep_iso, ret_iso))
         airline_code = (tp_hit or {}).get("airline", "")
         airline_name = C.AIRLINES_RU.get(airline_code, airline_code) if airline_code else (
-            "Единый тариф (Aviasales)" if is_rt else "Составной туда+обратно (Aviasales)"
+            ("Прямой тариф (Aviasales)" if is_vdir else "Единый стыковочный (Aviasales)")
+            if is_rt else "Составной туда+обратно (Aviasales)"
         )
         flight_no = f"{airline_code}{(tp_hit or {}).get('flight_number', '')}".strip()
         dep_time = str((tp_hit or {}).get("departure_at") or "")[11:16] or "уточнять"
@@ -604,8 +694,9 @@ def _fetch_aviasales_pair(city_name, origin_iata, dest_iata, country, settings, 
             "base_5pax_rub": base_5pax_rub,
             "baggage_pieces": bag_pieces,
             "baggage_extra_rub": bag_extra_rub,
-            "group_markup_pct": int(round(group_markup_pct)),
+            "group_markup_pct": int(round(eff_markup)),
             "is_roundtrip_ticket": is_rt,
+            "direct_verified": is_vdir,
             "flight_price_rub": total_rub,
             "total_price_rub": total_rub,
             "flight_breakdown": pax_breakdown,
@@ -1272,8 +1363,18 @@ def collect_hotels_and_combos(settings, flights_by_country):
         city_combo_groups = []
         for city_name, c_flights in flights_by_city.items():
             city_pool = []
-            # Берём до 12 лучших рейсов этого города (чтобы каждый город честно участвовал в отборе)
-            for f in c_flights[:12]:
+            # Берём до 10 лучших рейсов этого города + до 4 проверенных прямых (чтобы реальные прямые рейсы всегда попадали в подборку!)
+            city_fl_sample = list(c_flights[:10])
+            seen_fl_s = {(f["arrival_airport"], f["depart_date"], f["return_date"], f["stops"]) for f in city_fl_sample}
+            for f in c_flights:
+                if f.get("direct_verified"):
+                    fk = (f["arrival_airport"], f["depart_date"], f["return_date"], f["stops"])
+                    if fk not in seen_fl_s:
+                        seen_fl_s.add(fk)
+                        city_fl_sample.append(f)
+                        if len(city_fl_sample) >= 14:
+                            break
+            for f in city_fl_sample:
                 ap = f["arrival_airport"]
                 exact_list = hotels_exact.get((ap, f["checkin_date"], f["checkout_date"])) or []
                 matched_hotels = exact_list[:15]
@@ -1321,6 +1422,7 @@ def collect_hotels_and_combos(settings, flights_by_country):
                         "baggage_extra_rub": f.get("baggage_extra_rub", 0),
                         "group_markup_pct": f.get("group_markup_pct", 20),
                         "is_roundtrip_ticket": f.get("is_roundtrip_ticket", True),
+                        "direct_verified": bool(f.get("direct_verified")),
                         "price_breakdown": f"Авиа {fmt_rub(f['flight_price_rub'])} + Отель {fmt_rub(h_price)} = {fmt_rub(total)}",
                         "flight_breakdown": f["flight_breakdown"],
                         "hotel_breakdown": h["hotel_breakdown"],
@@ -1376,6 +1478,11 @@ def collect_hotels_and_combos(settings, flights_by_country):
                     picked_cb.append(c)
                     if len(picked_cb) >= top_per_city:
                         break
+            # Если среди топ-3 города нет ни одного проверенного прямого рейса, добавляем лучший прямой вариант!
+            if not any(c.get("direct_verified") for c in picked_cb):
+                best_dir_cb = next((c for c in city_pool if c.get("direct_verified")), None)
+                if best_dir_cb:
+                    picked_cb.append(best_dir_cb)
             if picked_cb:
                 city_combo_groups.append((picked_cb[0]["total_price_rub"], city_name, picked_cb))
 
