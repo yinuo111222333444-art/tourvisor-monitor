@@ -55,7 +55,7 @@ jobs:
             git reset --hard "$BASE_SHA"
             git pull --rebase origin main
             python combo/build_combo.py
-            git add docs/combo/ combo/marine_cache.json aviasales/data/osm_road_cache.json 2>/dev/null || git add docs/combo/
+            git add docs/combo/ combo/marine_cache.json combo/climate_cache.json aviasales/data/osm_road_cache.json 2>/dev/null || git add docs/combo/
             git diff --cached --quiet || git commit -m "Тур+Авиа-В: синхронизация $(date -u +'%Y-%m-%d %H:%M') UTC"
             if git push origin HEAD:main; then
               PUSHED=1

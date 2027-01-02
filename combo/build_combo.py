@@ -27,6 +27,7 @@ if COMBO_DIR not in sys.path:
 import config as C
 import shared_config as SC
 import marine_weather as MW
+import climate_transfer as CT
 
 
 def _load_module_by_path(mod_name, path):
@@ -423,10 +424,10 @@ def _match_beach_points(resort):
     return []
 
 
-def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
+def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None, climate_db=None, family_profile=None):
     """Обогащает карточку честной микролокацией, типом пляжа (включая проверку дороги через OSM Overpass),
-    морской статистикой Open-Meteo Marine, TCO (RO vs BB), предупреждениями о сезонности/праздниках
-    и под-оценками для Семейного рейтинга (0–100). Ничего не отсекает."""
+    5-летней статистикой погоды/моря (Open-Meteo), оценкой трансфера, TCO (RO vs BB) и под-оценками
+    для Семейного рейтинга (0–100). Ничего не отсекает."""
     lat, lng = extract_coords(raw_card, card)
     cn = card.get("country") or ""
     resort = card.get("resort") or ""
@@ -478,8 +479,19 @@ def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
                 elif b_acc == "direct_sand":
                     osm_beach_ok = True
 
-    # 2. Микролокация (бухта / пляж) + реальные волны/вода Open-Meteo Marine
+    # 2. Микролокация + 5-летняя статистика погоды/моря (Модуль А) и трансфер (Модуль Б)
     mz = detect_microzone(cn, resort, hotel, b_quote, lat, lng)
+    h_blob_full = f"{hotel} {room_name} {b_quote} {resort}"
+    cz_id = CT.resolve_climate_zone_id(cn, resort, mz["id"], hotel, b_quote)
+    cz_meta = CT.CLIMATE_ZONES.get(cz_id) if cz_id else None
+    cz_stats = (climate_db or {}).get("zones", {}).get(cz_id) if cz_id else None
+    ws_res = CT.score_weather_and_sea(cz_stats, cz_meta, family_profile, hotel_blob=h_blob_full) if cz_stats else None
+    tr_res = CT.score_transfer(
+        card.get("arrival_airport"), cz_id, cz_meta, lat, lng,
+        card.get("road_km"), card.get("road_hours"), card.get("source"),
+        family_profile, hotel_blob=h_blob_full,
+    ) if cz_meta else None
+
     m_raw = MW.match_marine_zone(cn, resort, mz["id"], marine_db) if marine_db else None
     marine_compact = None
     if m_raw:
@@ -490,18 +502,24 @@ def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
             "s": m_raw.get("st"),
         }
 
-    # 3. Сезонность и праздники по датам проживания
+    # 3. Сезонность, праздники и алерты погоды/трансфера
     checkin = card.get("checkin_date") or ""
     nights = int(card.get("nights") or 10)
     alerts = []
 
-    phuket_may_waves = (
-        cn == "Таиланд"
-        and mz["id"] in ("phuket_north", "phuket_west", "phuket_patong", "khaolak")
-        and _dates_overlap(checkin, nights, (4, 29), (10, 20))
-    )
-    if phuket_may_waves:
-        alerts.append({"k": "warn", "t": "🌊 С ~1 мая на Пхукете начинается смена муссона: возможны волны и течения (внимание с 7-леткой)"})
+    if ws_res and ws_res.get("alerts"):
+        alerts.extend(ws_res["alerts"])
+    else:
+        phuket_may_waves = (
+            cn == "Таиланд"
+            and mz["id"] in ("phuket_north", "phuket_west", "phuket_patong", "khaolak")
+            and _dates_overlap(checkin, nights, (4, 29), (10, 20))
+        )
+        if phuket_may_waves:
+            alerts.append({"k": "warn", "t": "🌊 С ~1 мая на Пхукете начинается смена муссона: возможны волны и течения (внимание с 7-леткой)"})
+
+    if tr_res and tr_res.get("alerts"):
+        alerts.extend(tr_res["alerts"])
 
     vn_cn_holidays = (
         cn in ("Вьетнам", "Таиланд")
@@ -525,30 +543,31 @@ def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
     elif b_acc == "distant" and b_m > 500:
         alerts.append({"k": "info", "t": f"🚶 До моря ~{b_m} м пешком"})
 
-    # 4. Оценка пляжа и моря (0..100)
+    # 4. Оценка пляжа, погоды и моря (0..100)
     if b_acc == "direct_sand":
-        s_beach = 92 if b_m <= 80 else 86
+        s_beach_acc = 94 if b_m <= 80 else 88
     elif b_acc == "walk":
-        s_beach = 76 if b_m <= 300 else 66
+        s_beach_acc = 76 if b_m <= 300 else 66
     elif b_acc == "across_road":
-        s_beach = 50 if b_m <= 200 else 42
+        s_beach_acc = 50 if b_m <= 200 else 42
     elif b_acc == "underpass":
-        s_beach = 44
+        s_beach_acc = 44
     elif b_acc == "line2":
-        s_beach = 48
+        s_beach_acc = 48
     elif b_acc == "distant":
-        s_beach = 46 if b_m <= 800 else 36
+        s_beach_acc = 46 if b_m <= 800 else 36
     else:  # shuttle
-        s_beach = 24
+        s_beach_acc = 24
 
-    s_beach += mz["sea_adj"]
-    if marine_compact:
-        if marine_compact["s"] == "calm":
-            s_beach += 3
-        elif marine_compact["s"] == "rough":
-            s_beach -= 6
-    if phuket_may_waves:
-        s_beach -= 10
+    if ws_res:
+        ws_100 = ws_res["sc"] * 10.0
+        # 45% — честный доступ к пляжу (1-я линия / дорога / шаттл), 55% — реальная 5-летняя погода и море
+        s_beach = 0.45 * s_beach_acc + 0.55 * ws_100 + (mz["sea_adj"] * 0.4)
+        # Жёсткий защитный потолок: хороший пляж не может замаскировать сезон дождей/муссонные волны
+        if ws_res.get("haz") or ws_res["sc"] < 4.5:
+            s_beach = min(s_beach, ws_100 + 10.0)
+    else:
+        s_beach = s_beach_acc + mz["sea_adj"]
     s_beach = max(12, min(100, int(round(s_beach))))
 
     # 5. Реальный класс, территория и тишина (0..100)
@@ -652,6 +671,9 @@ def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
             alerts.append({"k": "info", "t": f"✈️ Перелёт съедает {fl_share}% бюджета ({fl_p // 1000} т.₽ на 5 чел.)"})
 
     s_fam += mz["teen_adj"]
+    if tr_res:
+        # 68% — состав/перелёт/инфраструктура, 32% — реальное удобство трансфера (пробки, минивэн, лодка)
+        s_fam = 0.68 * s_fam + 0.32 * (tr_res["sc"] * 10.0)
     s_fam = max(15, min(100, int(round(s_fam))))
 
     card["mz"] = mz["name"]
@@ -664,6 +686,34 @@ def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
         card["osm_beach_ok"] = True
     if marine_compact:
         card["marine"] = marine_compact
+    if ws_res:
+        card["ws"] = {
+            "sc": ws_res["sc"],
+            "rain": ws_res["rain"],
+            "sea": ws_res["sea"],
+            "wind": ws_res["wind"],
+            "comf": ws_res["comf"],
+            "rp": ws_res["rp"],
+            "rmm": ws_res["rmm"],
+            "w": ws_res["w"],
+            "t": ws_res["t"],
+            "hc": ws_res["hc"],
+            "haz": ws_res["haz"],
+            "tag": ws_res["tag"],
+        }
+    if tr_res:
+        card["tr"] = {
+            "sc": tr_res["sc"],
+            "min": tr_res["min"],
+            "km": tr_res["km"],
+            "ap": tr_res["ap"],
+            "boat": tr_res["boat"],
+            "ferry": tr_res["ferry"],
+            "rem": tr_res["rem"],
+            "veh": tr_res["veh"],
+            "cost": tr_res["cost"],
+            "tag": tr_res["tag"],
+        }
     card["q_tier"] = q_tier
     card["is_green"] = is_resort_green
     card["tco_rub"] = tco_rub
@@ -688,7 +738,7 @@ def load_json_runs(path):
     return []
 
 
-def collect_tv_offers(tv_run, cn, marine_db=None, osm_ctx=None):
+def collect_tv_offers(tv_run, cn, marine_db=None, osm_ctx=None, climate_db=None, family_profile=None):
     """Извлекает дедуплицированные предложения из одного замера Tourvisor."""
     seen = set()
     out = []
@@ -698,7 +748,10 @@ def collect_tv_offers(tv_run, cn, marine_db=None, osm_ctx=None):
         top = (tv_run.get("countries") or {}).get(cn) or []
         raw_list = list(top) + list(tbl)
     for c in raw_list:
-        card = enrich_family_meta(normalize_tourvisor_card(c, cn), c, marine_db=marine_db, osm_ctx=osm_ctx)
+        card = enrich_family_meta(
+            normalize_tourvisor_card(c, cn), c,
+            marine_db=marine_db, osm_ctx=osm_ctx, climate_db=climate_db, family_profile=family_profile,
+        )
         # Египет: СТРОГО только классические туроператоры с гарантиями (без GDS-сборщиков)
         if cn == "Египет" and card["source"] != "tour_classic":
             continue
@@ -710,7 +763,7 @@ def collect_tv_offers(tv_run, cn, marine_db=None, osm_ctx=None):
     return out
 
 
-def collect_av_offers(av_run, cn, marine_db=None, osm_ctx=None):
+def collect_av_offers(av_run, cn, marine_db=None, osm_ctx=None, climate_db=None, family_profile=None):
     """Извлекает сборки Авиасейлс + Trip.com для страны (для Египта всегда пусто — только пакетный тур ТО!).
     Игнорирует самые первые устаревшие замеры без поправки на 5 мест и 2 багажа (group_markup_pct is None)."""
     if cn == "Египет" or not av_run:
@@ -722,7 +775,10 @@ def collect_av_offers(av_run, cn, marine_db=None, osm_ctx=None):
     for item in combos:
         if item.get("group_markup_pct") is None:
             continue
-        card = enrich_family_meta(normalize_aviasales_combo(item, cn), item, marine_db=marine_db, osm_ctx=osm_ctx)
+        card = enrich_family_meta(
+            normalize_aviasales_combo(item, cn), item,
+            marine_db=marine_db, osm_ctx=osm_ctx, climate_db=climate_db, family_profile=family_profile,
+        )
         k = (card["departure_city"], card["hotel_name"], card["checkin_date"], card["nights"], card["total_price_rub"])
         if k in seen:
             continue
@@ -731,7 +787,7 @@ def collect_av_offers(av_run, cn, marine_db=None, osm_ctx=None):
     return out
 
 
-def build_unified_runs(tv_runs, av_runs, marine_db=None, osm_ctx=None):
+def build_unified_runs(tv_runs, av_runs, marine_db=None, osm_ctx=None, climate_db=None, family_profile=None):
     """Объединяет хронологию Tourvisor и Aviasales в единые срезы (сопоставляя ближайшие замеры в окне ±6ч)."""
     tv_parsed = [(parse_ts(r.get("timestamp_msk")), r) for r in tv_runs if parse_ts(r.get("timestamp_msk"))]
     av_parsed = [(parse_ts(r.get("timestamp_msk")), r) for r in av_runs if parse_ts(r.get("timestamp_msk"))]
@@ -785,7 +841,10 @@ def build_unified_runs(tv_runs, av_runs, marine_db=None, osm_ctx=None):
 
         countries_map = {}
         for cn in COUNTRIES_ORDER:
-            offers = collect_tv_offers(tv_use, cn, marine_db=marine_db, osm_ctx=cur_osm) + collect_av_offers(av_use, cn, marine_db=marine_db, osm_ctx=cur_osm)
+            offers = (
+                collect_tv_offers(tv_use, cn, marine_db=marine_db, osm_ctx=cur_osm, climate_db=climate_db, family_profile=family_profile)
+                + collect_av_offers(av_use, cn, marine_db=marine_db, osm_ctx=cur_osm, climate_db=climate_db, family_profile=family_profile)
+            )
             offers.sort(key=lambda x: x["total_price_rub"])
             # Ограничиваем объём JSON на один исторический срез: до 30 предложений на страну,
             # до 3 лучших на (источник, город) + гарантированный доп. слот под прямой рейс (stops==0),
@@ -1948,15 +2007,40 @@ function calcFamilyScore(card, minTco) {{
   const wp = Number(scoreCfg.wPrice || 0);
   const wf = Number(scoreCfg.wFam || 0);
   const wSum = (wb + wq + wp + wf) || 100;
-  const total = Math.max(1, Math.min(100, Math.round(
+  let total = Math.max(1, Math.min(100, Math.round(
     (sBeach * wb + sQual * wq + sPrice * wp + sFam * wf) / wSum
   )));
+  // Жёсткий защитный потолок: высокий рейтинг отеля не может «перебить» сезон дождей и опасные волны
+  if (card.ws && (card.ws.haz === "monsoon_waves" || card.ws.sc < 4.0)) {{
+    total = Math.min(total, 58);
+  }} else if (card.ws && card.ws.sc < 5.0) {{
+    total = Math.min(total, 68);
+  }}
   const cls = total >= 78 ? "hi" : (total >= 62 ? "mid" : "low");
   return {{ total, sBeach, sQual, sPrice, sFam, cls }};
 }}
 
 function scoreBadgeHtml(sc) {{
   return `<span class="fscore ${{sc.cls}}" title="Семейный рейтинг по вашим пожеланиям: ${{sc.total}}/100">🎯${{sc.total}}</span>`;
+}}
+
+function wsTrBadgesHtml(card, compact) {{
+  let out = "";
+  if (card.ws && card.ws.sc != null) {{
+    const s = Number(card.ws.sc);
+    const cls = s >= 7.0 ? "safe" : (s >= 5.0 ? "" : "warn");
+    const ico = s < 5.0 ? "🌧️" : (s < 7.0 ? "⛅" : "☀️");
+    const tip = `Погода/море (5 лет): ${{s.toFixed(1)}}/10 — ${{card.ws.tag || ""}}`;
+    out += `<span class="htag ${{cls}}" title="${{esc(tip)}}">${{ico}}${{s.toFixed(1)}}${{!compact && card.ws.sc < 5.0 ? " дожди" : ""}}</span>`;
+  }}
+  if (card.tr && card.tr.sc != null) {{
+    const t = Number(card.tr.sc);
+    const cls = t >= 7.0 ? "safe" : (t >= 4.5 ? "" : "warn");
+    const ico = card.tr.boat ? "🚤" : (card.tr.ferry ? "⛴️" : "🚐");
+    const tip = `Трансфер: ${{t.toFixed(1)}}/10 — ${{card.tr.tag || ""}}`;
+    out += `<span class="htag ${{cls}}" title="${{esc(tip)}}">${{ico}}${{t.toFixed(1)}}</span>`;
+  }}
+  return out;
 }}
 
 function isStrictFirstLine(card) {{
@@ -2172,6 +2256,7 @@ function renderHotels(run) {{
         <div class="hrow-l2">
           <span class="hname">${{esc(card.hotel_name)}}</span>
           <span class="hstars">${{esc(starsStr)}} ${{esc(ratStr)}}</span>
+          ${{wsTrBadgesHtml(card, true)}}
           <span class="htag">${{esc(card.flight_badge)}}</span>
           ${{gulfBadgeHtml(card)}}
           <span class="htag${{beachWarn}}">${{esc(card.beach_badge)}}</span>
@@ -2709,10 +2794,11 @@ function renderTableView() {{
       const cityNote = grp.isScoreGrp ? ` · ✈️${{esc(shortCity(card.departure_city))}}` : "";
       const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️ок" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
       const oneAlTag = (favorites.single_airline && cardIsSingleAirline(card)) ? " 🎫1а/к" : "";
+      const trChip = card.ws || card.tr ? ` ${{wsTrBadgesHtml(card, true)}}` : "";
       tr.innerHTML = `
         <td style="white-space:nowrap;">${{isFav ? '<span class="fav-star">⭐</span>' : ''}}${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н<span class="t-sub"><span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span> ${{esc(card.rooms_short)}}</span></td>
         <td class="t-price">${{fmtK(card.total_price_rub)}}₽<span class="t-sub">${{scoreBadgeHtml(sc)}} ${{esc(card.meal_type)}}</span></td>
-        <td><div class="t-hotel">${{esc(card.hotel_name)}}${{favBadges}}${{mzHtml}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}}${{cityNote}} · ${{bMark}}${{esc(dist)}}${{card.road_km ? " · 🚗" + card.road_km + "км" : ""}}${{card.tco_extra ? " · 🍳RO" : ""}}</span></td>
+        <td><div class="t-hotel">${{esc(card.hotel_name)}}${{favBadges}}${{mzHtml}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}}${{cityNote}} · ${{bMark}}${{esc(dist)}}${{trChip}}${{card.tco_extra ? " · 🍳RO" : ""}}</span></td>
         <td style="white-space:nowrap;font-size:10px;">${{esc(card.flight_badge)}} ${{gTag}}<span class="t-sub">${{esc((card.airlines || card.tour_operator || "").slice(0,13))}}${{oneAlTag}}</span></td>`;
       tr.onclick = () => openModal(card, ts, minTco);
       tbody.appendChild(tr);
@@ -3601,6 +3687,40 @@ function openModal(card, runTs, minTco) {{
     osmLine = `<div style="font-size:11px;color:#6ee7b7;margin-top:3px">✅ OSM-карта: проезжей дороги между отелем и пляжем не обнаружено</div>`;
   }}
 
+  let wsTrBox = "";
+  if (card.ws || card.tr) {{
+    const ws = card.ws;
+    const tr = card.tr;
+    const wsCls = ws && ws.sc < 5.0 ? "warn" : "";
+    let wsHtml = "";
+    if (ws) {{
+      const col = ws.sc >= 7.0 ? "#6ee7b7" : (ws.sc >= 5.0 ? "#fde68a" : "#fca5a5");
+      wsHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span>🌦️ <b>Погода и море (5 лет Open-Meteo)</b></span>
+          <b style="color:${{col}}">${{Number(ws.sc).toFixed(1)}} / 10</b>
+        </div>
+        <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">
+          Дожди: <b>${{ws.rp != null ? ws.rp + "%" : "—"}}</b> (${{ws.rmm}} мм/д, балл ${{ws.rain}}) · Море: <b>${{ws.sea}}/10</b> (волна ${{ws.w != null ? ws.w + " м" : "—"}}) · Вода <b>${{ws.t != null ? ws.t + "°C" : "—"}}</b> · Жара ~<b>${{ws.hc != null ? Math.round(ws.hc) + "°C" : "—"}}</b>
+        </div>`;
+    }}
+    let trHtml = "";
+    if (tr) {{
+      const tCol = tr.sc >= 7.0 ? "#6ee7b7" : (tr.sc >= 4.5 ? "#fde68a" : "#fca5a5");
+      const costPart = tr.cost > 0 ? ` · инд. трансфер туда-обр. ~<b>${{fmtRub(tr.cost)}}</b>` : " · трансфер включён в тур ТО";
+      const apPart = tr.ap ? `из <b>${{esc(tr.ap)}}</b>${{tr.km ? " (" + tr.km + " км)" : ""}}` : "";
+      trHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;${{wsHtml ? "margin-top:7px;padding-top:7px;border-top:1px solid rgba(148,163,184,0.16);" : ""}}">
+          <span>${{tr.boat ? "🚤" : "🚐"}} <b>Трансфер до отеля</b></span>
+          <b style="color:${{tCol}}">${{Number(tr.sc).toFixed(1)}} / 10</b>
+        </div>
+        <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">
+          ${{apPart}} · <b>${{esc(tr.tag)}}</b>${{costPart}}
+        </div>`;
+    }}
+    wsTrBox = `<div class="sheet-box ${{wsCls}}">${{wsHtml}}${{trHtml}}</div>`;
+  }}
+
   sheet.innerHTML = `
     <div class="sheet-head">
       <div>
@@ -3626,13 +3746,15 @@ function openModal(card, runTs, minTco) {{
       </div>
       ${{mzLine}}
       <div class="score-bars">
-        ${{sbar("🏖️ Пляж и море", sc.sBeach)}}
+        ${{sbar("🏖️ Пляж, погода и море", sc.sBeach)}}
         ${{sbar("💎 Класс и тишина", sc.sQual)}}
         ${{sbar("💰 Цена / TCO", sc.sPrice)}}
-        ${{sbar("👨‍👩‍👧‍👦 Семья и рейс", sc.sFam)}}
+        ${{sbar("👨‍👩‍👧‍👦 Семья, рейс, трансфер", sc.sFam)}}
       </div>
       ${{alertsHtml}}
     </div>
+
+    ${{wsTrBox}}
 
     <div class="sheet-box ${{gulfBoxCls}}">
       <div class="box-label">Безопасность маршрута</div>
@@ -3694,23 +3816,6 @@ bootApp();
 
 
 def main():
-    tv_runs = load_json_runs(os.path.join(ROOT_DIR, "data", "history.json"))
-    av_runs = load_json_runs(os.path.join(ROOT_DIR, "aviasales", "data", "history.json"))
-
-    marine_db = MW.load_marine_data(refresh_if_stale=True)
-    osm_ctx = None
-    if _OSM_BEACH:
-        osm_ctx = {
-            "cache": _OSM_BEACH.load_cache(),
-            "net_calls": 0,
-            "max_net": 12,
-            "dirty": False,
-        }
-
-    unified = build_unified_runs(tv_runs, av_runs, marine_db=marine_db, osm_ctx=osm_ctx)
-    if _OSM_BEACH and osm_ctx and osm_ctx.get("dirty"):
-        _OSM_BEACH.save_cache(osm_ctx["cache"])
-
     tv_settings = C.load_settings()
     av_settings = {}
     av_set_path = os.path.join(ROOT_DIR, "aviasales", "settings.json")
@@ -3720,6 +3825,35 @@ def main():
                 av_settings = json.load(f)
         except Exception:
             pass
+
+    tv_runs = load_json_runs(os.path.join(ROOT_DIR, "data", "history.json"))
+    av_runs = load_json_runs(os.path.join(ROOT_DIR, "aviasales", "data", "history.json"))
+
+    marine_db = MW.load_marine_data(refresh_if_stale=True)
+    climate_db = CT.load_climate_db(
+        tv_settings.get("date_from"),
+        tv_settings.get("date_to"),
+        tv_settings.get("nights_from", 10),
+        tv_settings.get("nights_to", 14),
+        refresh_if_stale=True,
+    )
+    family_profile = CT.parse_family_profile(tv_settings.get("family_1room", "2:7,13,15"))
+
+    osm_ctx = None
+    if _OSM_BEACH:
+        osm_ctx = {
+            "cache": _OSM_BEACH.load_cache(),
+            "net_calls": 0,
+            "max_net": 12,
+            "dirty": False,
+        }
+
+    unified = build_unified_runs(
+        tv_runs, av_runs,
+        marine_db=marine_db, osm_ctx=osm_ctx, climate_db=climate_db, family_profile=family_profile,
+    )
+    if _OSM_BEACH and osm_ctx and osm_ctx.get("dirty"):
+        _OSM_BEACH.save_cache(osm_ctx["cache"])
 
     out_dir = os.path.join(ROOT_DIR, "docs", "combo")
     os.makedirs(out_dir, exist_ok=True)
@@ -3732,7 +3866,8 @@ def main():
     print(
         f"Собрано объединённое приложение «{APP_NAME}» "
         f"(docs/combo/index.html + data.json + PWA, срезов: {len(unified)}, "
-        f"Open-Meteo зон: {len(marine_db)}, OSM кэш: {len(osm_ctx['cache']) if osm_ctx else 0})"
+        f"Open-Meteo климат 5л ({climate_db.get('win_label')}): {len(climate_db.get('zones') or {})}, "
+        f"OSM кэш: {len(osm_ctx['cache']) if osm_ctx else 0})"
     )
 
 

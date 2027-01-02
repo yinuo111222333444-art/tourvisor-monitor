@@ -819,10 +819,10 @@ html, body {
 
 <script src="./chart.umd.min.js"></script>
 <script>
-const DATA_VER = "202701021720";
+const DATA_VER = "202701021836";
 let APP = {
   app_name: "Тур+Авиа-В",
-  built_msk: "02.01 17:20",
+  built_msk: "02.01 18:36",
   repo: "yinuo111222333444-art/tourvisor-monitor",
   countries: ["Египет", "Таиланд", "Вьетнам", "Гоа"],
   gulf_ports_list: [],
@@ -944,15 +944,40 @@ function calcFamilyScore(card, minTco) {
   const wp = Number(scoreCfg.wPrice || 0);
   const wf = Number(scoreCfg.wFam || 0);
   const wSum = (wb + wq + wp + wf) || 100;
-  const total = Math.max(1, Math.min(100, Math.round(
+  let total = Math.max(1, Math.min(100, Math.round(
     (sBeach * wb + sQual * wq + sPrice * wp + sFam * wf) / wSum
   )));
+  // Жёсткий защитный потолок: высокий рейтинг отеля не может «перебить» сезон дождей и опасные волны
+  if (card.ws && (card.ws.haz === "monsoon_waves" || card.ws.sc < 4.0)) {
+    total = Math.min(total, 58);
+  } else if (card.ws && card.ws.sc < 5.0) {
+    total = Math.min(total, 68);
+  }
   const cls = total >= 78 ? "hi" : (total >= 62 ? "mid" : "low");
   return { total, sBeach, sQual, sPrice, sFam, cls };
 }
 
 function scoreBadgeHtml(sc) {
   return `<span class="fscore ${sc.cls}" title="Семейный рейтинг по вашим пожеланиям: ${sc.total}/100">🎯${sc.total}</span>`;
+}
+
+function wsTrBadgesHtml(card, compact) {
+  let out = "";
+  if (card.ws && card.ws.sc != null) {
+    const s = Number(card.ws.sc);
+    const cls = s >= 7.0 ? "safe" : (s >= 5.0 ? "" : "warn");
+    const ico = s < 5.0 ? "🌧️" : (s < 7.0 ? "⛅" : "☀️");
+    const tip = `Погода/море (5 лет): ${s.toFixed(1)}/10 — ${card.ws.tag || ""}`;
+    out += `<span class="htag ${cls}" title="${esc(tip)}">${ico}${s.toFixed(1)}${!compact && card.ws.sc < 5.0 ? " дожди" : ""}</span>`;
+  }
+  if (card.tr && card.tr.sc != null) {
+    const t = Number(card.tr.sc);
+    const cls = t >= 7.0 ? "safe" : (t >= 4.5 ? "" : "warn");
+    const ico = card.tr.boat ? "🚤" : (card.tr.ferry ? "⛴️" : "🚐");
+    const tip = `Трансфер: ${t.toFixed(1)}/10 — ${card.tr.tag || ""}`;
+    out += `<span class="htag ${cls}" title="${esc(tip)}">${ico}${t.toFixed(1)}</span>`;
+  }
+  return out;
 }
 
 function isStrictFirstLine(card) {
@@ -1168,6 +1193,7 @@ function renderHotels(run) {
         <div class="hrow-l2">
           <span class="hname">${esc(card.hotel_name)}</span>
           <span class="hstars">${esc(starsStr)} ${esc(ratStr)}</span>
+          ${wsTrBadgesHtml(card, true)}
           <span class="htag">${esc(card.flight_badge)}</span>
           ${gulfBadgeHtml(card)}
           <span class="htag${beachWarn}">${esc(card.beach_badge)}</span>
@@ -1705,10 +1731,11 @@ function renderTableView() {
       const cityNote = grp.isScoreGrp ? ` · ✈️${esc(shortCity(card.departure_city))}` : "";
       const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️ок" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
       const oneAlTag = (favorites.single_airline && cardIsSingleAirline(card)) ? " 🎫1а/к" : "";
+      const trChip = card.ws || card.tr ? ` ${wsTrBadgesHtml(card, true)}` : "";
       tr.innerHTML = `
         <td style="white-space:nowrap;">${isFav ? '<span class="fav-star">⭐</span>' : ''}${esc(shortDate(card.checkin_date))}·${card.nights}н<span class="t-sub"><span class="src-pill ${card.source}">${esc(card.source_short)}</span> ${esc(card.rooms_short)}</span></td>
         <td class="t-price">${fmtK(card.total_price_rub)}₽<span class="t-sub">${scoreBadgeHtml(sc)} ${esc(card.meal_type)}</span></td>
-        <td><div class="t-hotel">${esc(card.hotel_name)}${favBadges}${mzHtml}</div><span class="t-sub">${esc(stars)} ${esc(rat)}${cityNote} · ${bMark}${esc(dist)}${card.road_km ? " · 🚗" + card.road_km + "км" : ""}${card.tco_extra ? " · 🍳RO" : ""}</span></td>
+        <td><div class="t-hotel">${esc(card.hotel_name)}${favBadges}${mzHtml}</div><span class="t-sub">${esc(stars)} ${esc(rat)}${cityNote} · ${bMark}${esc(dist)}${trChip}${card.tco_extra ? " · 🍳RO" : ""}</span></td>
         <td style="white-space:nowrap;font-size:10px;">${esc(card.flight_badge)} ${gTag}<span class="t-sub">${esc((card.airlines || card.tour_operator || "").slice(0,13))}${oneAlTag}</span></td>`;
       tr.onclick = () => openModal(card, ts, minTco);
       tbody.appendChild(tr);
@@ -2597,6 +2624,40 @@ function openModal(card, runTs, minTco) {
     osmLine = `<div style="font-size:11px;color:#6ee7b7;margin-top:3px">✅ OSM-карта: проезжей дороги между отелем и пляжем не обнаружено</div>`;
   }
 
+  let wsTrBox = "";
+  if (card.ws || card.tr) {
+    const ws = card.ws;
+    const tr = card.tr;
+    const wsCls = ws && ws.sc < 5.0 ? "warn" : "";
+    let wsHtml = "";
+    if (ws) {
+      const col = ws.sc >= 7.0 ? "#6ee7b7" : (ws.sc >= 5.0 ? "#fde68a" : "#fca5a5");
+      wsHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span>🌦️ <b>Погода и море (5 лет Open-Meteo)</b></span>
+          <b style="color:${col}">${Number(ws.sc).toFixed(1)} / 10</b>
+        </div>
+        <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">
+          Дожди: <b>${ws.rp != null ? ws.rp + "%" : "—"}</b> (${ws.rmm} мм/д, балл ${ws.rain}) · Море: <b>${ws.sea}/10</b> (волна ${ws.w != null ? ws.w + " м" : "—"}) · Вода <b>${ws.t != null ? ws.t + "°C" : "—"}</b> · Жара ~<b>${ws.hc != null ? Math.round(ws.hc) + "°C" : "—"}</b>
+        </div>`;
+    }
+    let trHtml = "";
+    if (tr) {
+      const tCol = tr.sc >= 7.0 ? "#6ee7b7" : (tr.sc >= 4.5 ? "#fde68a" : "#fca5a5");
+      const costPart = tr.cost > 0 ? ` · инд. трансфер туда-обр. ~<b>${fmtRub(tr.cost)}</b>` : " · трансфер включён в тур ТО";
+      const apPart = tr.ap ? `из <b>${esc(tr.ap)}</b>${tr.km ? " (" + tr.km + " км)" : ""}` : "";
+      trHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;${wsHtml ? "margin-top:7px;padding-top:7px;border-top:1px solid rgba(148,163,184,0.16);" : ""}">
+          <span>${tr.boat ? "🚤" : "🚐"} <b>Трансфер до отеля</b></span>
+          <b style="color:${tCol}">${Number(tr.sc).toFixed(1)} / 10</b>
+        </div>
+        <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">
+          ${apPart} · <b>${esc(tr.tag)}</b>${costPart}
+        </div>`;
+    }
+    wsTrBox = `<div class="sheet-box ${wsCls}">${wsHtml}${trHtml}</div>`;
+  }
+
   sheet.innerHTML = `
     <div class="sheet-head">
       <div>
@@ -2622,13 +2683,15 @@ function openModal(card, runTs, minTco) {
       </div>
       ${mzLine}
       <div class="score-bars">
-        ${sbar("🏖️ Пляж и море", sc.sBeach)}
+        ${sbar("🏖️ Пляж, погода и море", sc.sBeach)}
         ${sbar("💎 Класс и тишина", sc.sQual)}
         ${sbar("💰 Цена / TCO", sc.sPrice)}
-        ${sbar("👨‍👩‍👧‍👦 Семья и рейс", sc.sFam)}
+        ${sbar("👨‍👩‍👧‍👦 Семья, рейс, трансфер", sc.sFam)}
       </div>
       ${alertsHtml}
     </div>
+
+    ${wsTrBox}
 
     <div class="sheet-box ${gulfBoxCls}">
       <div class="box-label">Безопасность маршрута</div>
