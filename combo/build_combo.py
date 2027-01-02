@@ -6,6 +6,7 @@
   3) Жёсткое правило для Египта: ТОЛЬКО пакетные туры от классических туроператоров с гарантиями ТО;
   4) Фильтр защиты от пересадок в странах Персидского залива (ОАЭ, Доха/Катар, Бахрейн, Кувейт, Оман, Саудовская Аравия и др.).
 """
+import importlib.util
 import json
 import math
 import os
@@ -20,8 +21,26 @@ COMBO_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(COMBO_DIR)
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
+if COMBO_DIR not in sys.path:
+    sys.path.insert(0, COMBO_DIR)
 
 import config as C
+import shared_config as SC
+import marine_weather as MW
+
+
+def _load_module_by_path(mod_name, path):
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if not spec or not spec.loader:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_OSM_BEACH = _load_module_by_path("av_osm_beach", os.path.join(ROOT_DIR, "aviasales", "osm_beach.py"))
+_AV_CONFIG = _load_module_by_path("av_config_mod", os.path.join(ROOT_DIR, "aviasales", "config.py"))
+_BEACH_POINTS_BY_RESORT = getattr(_AV_CONFIG, "BEACH_POINTS_BY_RESORT", {}) if _AV_CONFIG else {}
 
 APP_NAME = "Тур+Авиа-В"
 COUNTRIES_ORDER = ["Египет", "Таиланд", "Вьетнам", "Гоа"]
@@ -190,23 +209,14 @@ def normalize_tourvisor_card(card, country_name):
     }
 
 
-# Единственные регулярные прямые перевозчики на отслеживаемых направлениях.
-# Бесплатный кэш Aviasales не отдаёт название авиакомпании, поэтому для
-# подтверждённых direct=true рейсов подставляем известного перевозчика —
-# чтобы срабатывали «⭐ Любимые → Air Astana».
-KNOWN_DIRECT_CARRIERS = {
-    ("ALA", "HKT"): "Air Astana",
-    ("NQZ", "HKT"): "Air Astana",
-    ("ALA", "GOX"): "Air Astana",
-    ("ALA", "BKK"): "Air Astana",
-}
+import shared_config as SC
 
 
 def _known_direct_carrier(item):
     if not item.get("direct_verified") or int(item.get("stops") or 0) != 0:
         return ""
     key = ((item.get("origin_iata") or "").upper(), (item.get("arrival_airport") or "").upper())
-    name = KNOWN_DIRECT_CARRIERS.get(key)
+    name = SC.KNOWN_DIRECT_CARRIERS.get(key)
     return f"{name} (прямой)" if name else ""
 
 
@@ -293,6 +303,8 @@ def normalize_aviasales_combo(item, country_name):
         "hotel_price_rub": ht_p,
         "flight_breakdown": item.get("flight_breakdown") or "",
         "hotel_breakdown": item.get("hotel_breakdown") or "",
+        "is_roundtrip_ticket": bool(item.get("is_roundtrip_ticket", True)),
+        "direct_verified": bool(item.get("direct_verified", False)),
     }
 
 
@@ -398,10 +410,23 @@ def detect_microzone(country, resort, hotel_name, beach_quote, lat, lng):
     return {"id": "other", "name": resort or country, "pref": False, "sea_adj": 0, "teen_adj": 4, "crowd": "medium"}
 
 
-def enrich_family_meta(card, raw_card):
-    """Обогащает карточку честной микролокацией, типом пляжа, TCO (RO vs BB),
-    предупреждениями о сезонности/праздниках и под-оценками для Семейного рейтинга (0–100).
-    Ничего не отсекает — только помогает выбрать лучший баланс цены и качества."""
+def _match_beach_points(resort):
+    if not resort or not _BEACH_POINTS_BY_RESORT:
+        return []
+    pts = _BEACH_POINTS_BY_RESORT.get(resort)
+    if pts:
+        return pts
+    rl = resort.lower()
+    for rk, rpts in _BEACH_POINTS_BY_RESORT.items():
+        if rk.lower() in rl or rl in rk.lower():
+            return rpts
+    return []
+
+
+def enrich_family_meta(card, raw_card, marine_db=None, osm_ctx=None):
+    """Обогащает карточку честной микролокацией, типом пляжа (включая проверку дороги через OSM Overpass),
+    морской статистикой Open-Meteo Marine, TCO (RO vs BB), предупреждениями о сезонности/праздниках
+    и под-оценками для Семейного рейтинга (0–100). Ничего не отсекает."""
     lat, lng = extract_coords(raw_card, card)
     cn = card.get("country") or ""
     resort = card.get("resort") or ""
@@ -431,8 +456,39 @@ def enrich_family_meta(card, raw_card):
         else:
             b_acc = "distant"
 
-    # 2. Микролокация (бухта / пляж)
+    # 1b. Проверка дороги между отелем и пляжем по OpenStreetMap Overpass (с кэшем)
+    osm_road = ""
+    osm_beach_ok = False
+    if _OSM_BEACH and osm_ctx is not None and lat is not None and lng is not None and b_acc in ("direct_sand", "walk"):
+        bpts = _match_beach_points(resort)
+        if bpts:
+            allow_net = osm_ctx["net_calls"] < osm_ctx["max_net"]
+            key = f"{float(lat):.4f},{float(lng):.4f}"
+            had_key = key in osm_ctx["cache"]
+            oinfo = _OSM_BEACH.check_road_between_hotel_and_beach(
+                lat, lng, bpts, cache=osm_ctx["cache"], allow_network=allow_net, session=osm_ctx.get("session")
+            )
+            if not had_key and key in osm_ctx["cache"]:
+                osm_ctx["net_calls"] += 1
+                osm_ctx["dirty"] = True
+            if oinfo.get("checked"):
+                if oinfo.get("road_between"):
+                    b_acc = "across_road"
+                    osm_road = oinfo.get("road_name") or oinfo.get("highway") or "автодорога"
+                elif b_acc == "direct_sand":
+                    osm_beach_ok = True
+
+    # 2. Микролокация (бухта / пляж) + реальные волны/вода Open-Meteo Marine
     mz = detect_microzone(cn, resort, hotel, b_quote, lat, lng)
+    m_raw = MW.match_marine_zone(cn, resort, mz["id"], marine_db) if marine_db else None
+    marine_compact = None
+    if m_raw:
+        marine_compact = {
+            "w": m_raw.get("w_avg"),
+            "p": m_raw.get("w_peak"),
+            "t": m_raw.get("sst"),
+            "s": m_raw.get("st"),
+        }
 
     # 3. Сезонность и праздники по датам проживания
     checkin = card.get("checkin_date") or ""
@@ -462,7 +518,10 @@ def enrich_family_meta(card, raw_card):
     elif b_acc == "underpass":
         alerts.append({"k": "warn", "t": "🚇 Выход на пляж через подземный переход / тоннель"})
     elif b_acc == "across_road":
-        alerts.append({"k": "warn", "t": "🛣️ Пляж через дорогу (проезжая часть между отелем и морем)"})
+        if osm_road:
+            alerts.append({"k": "warn", "t": f"🛣️ OSM-карта: между отелем и пляжем проходит дорога ({osm_road})"})
+        else:
+            alerts.append({"k": "warn", "t": "🛣️ Пляж через дорогу (проезжая часть между отелем и морем)"})
     elif b_acc == "distant" and b_m > 500:
         alerts.append({"k": "info", "t": f"🚶 До моря ~{b_m} м пешком"})
 
@@ -483,6 +542,11 @@ def enrich_family_meta(card, raw_card):
         s_beach = 24
 
     s_beach += mz["sea_adj"]
+    if marine_compact:
+        if marine_compact["s"] == "calm":
+            s_beach += 3
+        elif marine_compact["s"] == "rough":
+            s_beach -= 6
     if phuket_may_waves:
         s_beach -= 10
     s_beach = max(12, min(100, int(round(s_beach))))
@@ -594,6 +658,12 @@ def enrich_family_meta(card, raw_card):
     card["mz_id"] = mz["id"]
     card["mz_pref"] = bool(mz["pref"])
     card["b_acc"] = b_acc
+    if osm_road:
+        card["osm_road"] = osm_road
+    if osm_beach_ok:
+        card["osm_beach_ok"] = True
+    if marine_compact:
+        card["marine"] = marine_compact
     card["q_tier"] = q_tier
     card["is_green"] = is_resort_green
     card["tco_rub"] = tco_rub
@@ -618,7 +688,7 @@ def load_json_runs(path):
     return []
 
 
-def collect_tv_offers(tv_run, cn):
+def collect_tv_offers(tv_run, cn, marine_db=None, osm_ctx=None):
     """Извлекает дедуплицированные предложения из одного замера Tourvisor."""
     seen = set()
     out = []
@@ -628,7 +698,7 @@ def collect_tv_offers(tv_run, cn):
         top = (tv_run.get("countries") or {}).get(cn) or []
         raw_list = list(top) + list(tbl)
     for c in raw_list:
-        card = enrich_family_meta(normalize_tourvisor_card(c, cn), c)
+        card = enrich_family_meta(normalize_tourvisor_card(c, cn), c, marine_db=marine_db, osm_ctx=osm_ctx)
         # Египет: СТРОГО только классические туроператоры с гарантиями (без GDS-сборщиков)
         if cn == "Египет" and card["source"] != "tour_classic":
             continue
@@ -640,7 +710,7 @@ def collect_tv_offers(tv_run, cn):
     return out
 
 
-def collect_av_offers(av_run, cn):
+def collect_av_offers(av_run, cn, marine_db=None, osm_ctx=None):
     """Извлекает сборки Авиасейлс + Trip.com для страны (для Египта всегда пусто — только пакетный тур ТО!).
     Игнорирует самые первые устаревшие замеры без поправки на 5 мест и 2 багажа (group_markup_pct is None)."""
     if cn == "Египет" or not av_run:
@@ -652,7 +722,7 @@ def collect_av_offers(av_run, cn):
     for item in combos:
         if item.get("group_markup_pct") is None:
             continue
-        card = enrich_family_meta(normalize_aviasales_combo(item, cn), item)
+        card = enrich_family_meta(normalize_aviasales_combo(item, cn), item, marine_db=marine_db, osm_ctx=osm_ctx)
         k = (card["departure_city"], card["hotel_name"], card["checkin_date"], card["nights"], card["total_price_rub"])
         if k in seen:
             continue
@@ -661,7 +731,7 @@ def collect_av_offers(av_run, cn):
     return out
 
 
-def build_unified_runs(tv_runs, av_runs):
+def build_unified_runs(tv_runs, av_runs, marine_db=None, osm_ctx=None):
     """Объединяет хронологию Tourvisor и Aviasales в единые срезы (сопоставляя ближайшие замеры в окне ±6ч)."""
     tv_parsed = [(parse_ts(r.get("timestamp_msk")), r) for r in tv_runs if parse_ts(r.get("timestamp_msk"))]
     av_parsed = [(parse_ts(r.get("timestamp_msk")), r) for r in av_runs if parse_ts(r.get("timestamp_msk"))]
@@ -692,7 +762,7 @@ def build_unified_runs(tv_runs, av_runs):
     last_av_dt = None
     unified = []
 
-    for cl in clusters:
+    for cl_idx, cl in enumerate(clusters):
         dt = cl["dt"]
         if cl["tv"] is not None:
             last_tv = cl["tv"]
@@ -707,9 +777,15 @@ def build_unified_runs(tv_runs, av_runs):
         usd = (tv_use or {}).get("usd_rub") or (av_use or {}).get("usd_rub")
         kzt = (tv_use or {}).get("kzt_rub") or (av_use or {}).get("kzt_rub")
 
+        # Сетевые запросы к OSM Overpass делаем только на свежем срезе (для старых — только из кэша)
+        is_latest_cl = (cl_idx == len(clusters) - 1)
+        cur_osm = osm_ctx if (osm_ctx is not None and is_latest_cl) else (
+            {"cache": osm_ctx["cache"], "net_calls": 0, "max_net": 0, "dirty": False} if osm_ctx is not None else None
+        )
+
         countries_map = {}
         for cn in COUNTRIES_ORDER:
-            offers = collect_tv_offers(tv_use, cn) + collect_av_offers(av_use, cn)
+            offers = collect_tv_offers(tv_use, cn, marine_db=marine_db, osm_ctx=cur_osm) + collect_av_offers(av_use, cn, marine_db=marine_db, osm_ctx=cur_osm)
             offers.sort(key=lambda x: x["total_price_rub"])
             # Ограничиваем объём JSON на один исторический срез: до 30 предложений на страну,
             # до 3 лучших на (источник, город) + гарантированный доп. слот под прямой рейс (stops==0),
@@ -741,11 +817,10 @@ def build_unified_runs(tv_runs, av_runs):
             "countries": countries_map,
         })
 
-    # Храним последние 120 срезов, но полные карточки — только у 8 последних;
-    # у более старых оставляем топ-6 на страну (хватает для графика и истории цен).
-    # Иначе HTML растёт ~200 КБ за срез и к 120 срезам превысил бы 20 МБ.
+    # Храним последние 120 срезов: данные вынесены в отдельный data.json (кэшируется PWA),
+    # поэтому можно комфортно хранить 24 полных среза (~8 дней), а у более старых — топ-6 на страну.
     unified = unified[-120:]
-    full_tail = 8
+    full_tail = 24
     for r in unified[:-full_tail]:
         r["countries"] = {cn: (lst or [])[:6] for cn, lst in (r.get("countries") or {}).items()}
     return unified
@@ -830,8 +905,8 @@ def write_pwa_assets(out_dir):
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-    sw_js = """const CACHE_NAME = 'tour-avia-v-cache-v1';
-const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+    sw_js = """const CACHE_NAME = 'tour-avia-v-cache-v2';
+const ASSETS = ['./', './index.html', './data.json', './chart.umd.min.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -876,10 +951,13 @@ def repo_slug():
 
 def build_html(runs, tv_settings, av_settings):
     built_msk = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M")
-    default_favorites = (tv_settings.get("favorites") if isinstance(tv_settings, dict) else None) or {
-        "cities": ["Астана"],
-        "resorts": ["Дананг", "Самуи"],
-        "airlines": ["Air Astana", "Cathay Pacific"],
+    raw_fav = tv_settings.get("favorites") if isinstance(tv_settings, dict) else None
+    default_favorites = {
+        "cities": list((raw_fav or {}).get("cities") or ["Астана"]),
+        "resorts": list((raw_fav or {}).get("resorts") or ["Дананг", "Самуи"]),
+        "airlines": list((raw_fav or {}).get("airlines") or ["Air Astana", "Cathay Pacific"]),
+        "direct_only": bool((raw_fav or {}).get("direct_only", True)),
+        "single_airline": bool((raw_fav or {}).get("single_airline", True)),
     }
     payload = {
         "app_name": APP_NAME,
@@ -892,9 +970,10 @@ def build_html(runs, tv_settings, av_settings):
         "av_settings": av_settings,
         "runs": runs,
     }
-    data_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    data_ver = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%Y%m%d%H%M")
+    data_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
-    return f"""<!doctype html>
+    html = f"""<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -1450,6 +1529,15 @@ html, body {{
           </div>
           <div class="chips" id="favAirlinesSug"></div>
         </div>
+
+        <div class="fav-field">
+          <div class="fav-lbl">🎯 Любимые параметры перелёта</div>
+          <div class="chips" id="favFlightFlags">
+            <button class="chip-btn" id="favDirectBtn" type="button">⭐ Прямые рейсы (без пересадок)</button>
+            <button class="chip-btn" id="favSingleAlBtn" type="button">🎫 Одной авиакомпанией (единый билет)</button>
+          </div>
+          <div class="hint">Включённые параметры закрепляются вверху «Таблиц» в блоке ⭐ Любимые и подсвечиваются в строках.</div>
+        </div>
       </div>
 
       <div class="set-card" style="border-color:rgba(16,185,129,0.38);">
@@ -1545,9 +1633,20 @@ html, body {{
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="./chart.umd.min.js"></script>
 <script>
-const APP = {data_json};
+const DATA_VER = "{data_ver}";
+let APP = {{
+  app_name: "{APP_NAME}",
+  built_msk: "{built_msk}",
+  repo: "{repo_slug()}",
+  countries: ["Египет", "Таиланд", "Вьетнам", "Гоа"],
+  gulf_ports_list: [],
+  default_favorites: {{ cities: ["Астана"], resorts: ["Дананг", "Самуи"], airlines: ["Air Astana", "Cathay Pacific"], direct_only: true, single_airline: true }},
+  tv_settings: {{}},
+  av_settings: {{}},
+  runs: []
+}};
 const COLORS = {{ "Египет": "#f59e0b", "Таиланд": "#10b981", "Вьетнам": "#38bdf8", "Гоа": "#a855f7" }};
 const SHORT_CN = {{ "Египет": "ЕГ", "Таиланд": "ТЙ", "Вьетнам": "ВТ", "Гоа": "ГОА" }};
 const SHORT_CITY = {{
@@ -1562,7 +1661,7 @@ let activeTab = "charts";
 let sourceMode = "all";   // all | tour | diy
 let noGulf = true;
 let noGds = true;
-let selectedRunIdx = Math.max(0, APP.runs.length - 1);
+let selectedRunIdx = 0;
 let selectedCountry = null;
 let tblCountry = "Египет";
 let chart = null;
@@ -2042,18 +2141,25 @@ function getDefaultFavorites() {{
     cities: Array.isArray(def.cities) ? def.cities.slice() : ["Астана"],
     resorts: Array.isArray(def.resorts) ? def.resorts.slice() : ["Дананг", "Самуи"],
     airlines: Array.isArray(def.airlines) ? def.airlines.slice() : ["Air Astana", "Cathay Pacific"],
+    direct_only: typeof def.direct_only === "boolean" ? def.direct_only : true,
+    single_airline: typeof def.single_airline === "boolean" ? def.single_airline : true,
   }};
 }}
 
 function loadFavorites() {{
+  const def = getDefaultFavorites();
   try {{
     const raw = localStorage.getItem(FAV_KEY);
     if (raw) {{
       const p = JSON.parse(raw);
-      if (p && Array.isArray(p.cities) && Array.isArray(p.resorts) && Array.isArray(p.airlines)) return p;
+      if (p && Array.isArray(p.cities) && Array.isArray(p.resorts) && Array.isArray(p.airlines)) {{
+        if (typeof p.direct_only !== "boolean") p.direct_only = def.direct_only;
+        if (typeof p.single_airline !== "boolean") p.single_airline = def.single_airline;
+        return p;
+      }}
     }}
   }} catch (_) {{}}
-  return getDefaultFavorites();
+  return def;
 }}
 
 let favorites = loadFavorites();
@@ -2105,11 +2211,39 @@ function cardMatchesAirline(card, favAirline) {{
   }});
 }}
 
+function cardIsDirect(card) {{
+  return card.stops === 0;
+}}
+
+function cardIsSingleAirline(card) {{
+  if (card.source === "diy_combo") {{
+    const alLow = String(card.airlines || "").toLowerCase();
+    if (card.is_roundtrip_ticket === false || alLow.includes("составной")) return false;
+    return card.stops === 0 || alLow.includes("единый") || alLow.includes("прямой");
+  }}
+  const segs = card.segments || {{}};
+  const alSet = new Set();
+  ["forward", "reverse"].forEach((dir) => {{
+    (segs[dir] || []).forEach((s) => {{
+      const name = String(s.airline || "").trim().toLowerCase();
+      if (name && name !== "уточнять" && name !== "aviasales") alSet.add(name);
+    }});
+  }});
+  if (alSet.size > 0) return alSet.size === 1;
+  const raw = String(card.airlines || "").trim();
+  if (!raw || raw.toLowerCase() === "aviasales") return false;
+  const parts = raw.split(/[+/,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return new Set(parts).size === 1;
+}}
+
 function getCardFavoriteTags(card) {{
   const tags = [];
   (favorites.cities || []).forEach((x) => {{ if (cardMatchesCity(card, x)) tags.push(x); }});
   (favorites.resorts || []).forEach((x) => {{ if (cardMatchesResort(card, x)) tags.push(x); }});
   (favorites.airlines || []).forEach((x) => {{ if (cardMatchesAirline(card, x)) tags.push(x); }});
+  if (favorites.direct_only && cardIsDirect(card)) tags.push("прямой");
+  const hasOtherFavs = (favorites.cities || []).length + (favorites.resorts || []).length + (favorites.airlines || []).length + (favorites.direct_only ? 1 : 0) > 0;
+  if (favorites.single_airline && !hasOtherFavs && cardIsSingleAirline(card)) tags.push("1 а/к");
   return tags;
 }}
 
@@ -2120,7 +2254,10 @@ function cardMatchesAnyFavorite(card) {{
 function renderFavPinBoard() {{
   const board = document.getElementById("favPinBoard");
   if (!board) return;
-  const totalFavs = (favorites.cities || []).length + (favorites.resorts || []).length + (favorites.airlines || []).length;
+  const flagNames = [];
+  if (favorites.direct_only) flagNames.push("Прямые");
+  if (favorites.single_airline) flagNames.push("1 а/к");
+  const totalFavs = (favorites.cities || []).length + (favorites.resorts || []).length + (favorites.airlines || []).length + flagNames.length;
   if (!totalFavs) {{
     board.innerHTML = "";
     return;
@@ -2134,7 +2271,7 @@ function renderFavPinBoard() {{
 
   const head = document.createElement("div");
   head.className = "fav-board-head";
-  const allNames = [].concat(favorites.cities || [], favorites.resorts || [], favorites.airlines || []).slice(0, 4).join(" · ");
+  const allNames = [].concat(favorites.cities || [], favorites.resorts || [], favorites.airlines || [], flagNames).slice(0, 4).join(" · ");
   head.innerHTML = `
     <span class="fav-board-title">⭐ Любимые (${{totalFavs}}): ${{esc(allNames)}}${{totalFavs > 4 ? "…" : ""}}</span>
     <div class="fav-board-acts">
@@ -2148,6 +2285,8 @@ function renderFavPinBoard() {{
     (favorites.cities || []).forEach((v) => itemsDef.push({{ kind: "city", icon: "✈️", label: `Вылет: ${{v}}`, emptyNoun: `вылета из «${{v}}»`, val: v, fn: cardMatchesCity }}));
     (favorites.resorts || []).forEach((v) => itemsDef.push({{ kind: "resort", icon: "🏝️", label: `Курорт: ${{v}}`, emptyNoun: `курорта «${{v}}»`, val: v, fn: cardMatchesResort }}));
     (favorites.airlines || []).forEach((v) => itemsDef.push({{ kind: "airline", icon: "🛫", label: `Авиа: ${{v}}`, emptyNoun: `авиакомпании «${{v}}»`, val: v, fn: cardMatchesAirline }}));
+    if (favorites.direct_only) itemsDef.push({{ kind: "direct", icon: "🎯", label: "Перелёт: Прямые рейсы", emptyNoun: "прямых рейсов", val: true, fn: (c) => cardIsDirect(c) }});
+    if (favorites.single_airline) itemsDef.push({{ kind: "single_al", icon: "🎫", label: "Перелёт: Одной авиакомпанией", emptyNoun: "рейсов одной авиакомпанией", val: true, fn: (c) => cardIsSingleAirline(c) }});
 
     itemsDef.forEach((def) => {{
       const curList = filterOffers(run, tblCountry).filter((c) => def.fn(c, def.val));
@@ -2378,11 +2517,12 @@ function renderTableView() {{
       const mzHtml = card.mz ? `<span class="mz-tag${{card.mz_pref ? " pref" : ""}}">${{esc(card.mz)}}</span>` : "";
       const cityNote = grp.isScoreGrp ? ` · ✈️${{esc(shortCity(card.departure_city))}}` : "";
       const gTag = card.gulf_status === "safe_direct" ? "🛡️прям" : (card.gulf_status === "safe_verified" ? "🛡️ок" : (card.gulf_status === "gulf_risk" ? "⚠️Залив" : "⚠️стык?"));
+      const oneAlTag = (favorites.single_airline && cardIsSingleAirline(card)) ? " 🎫1а/к" : "";
       tr.innerHTML = `
         <td style="white-space:nowrap;">${{isFav ? '<span class="fav-star">⭐</span>' : ''}}${{esc(shortDate(card.checkin_date))}}·${{card.nights}}н<span class="t-sub"><span class="src-pill ${{card.source}}">${{esc(card.source_short)}}</span> ${{esc(card.rooms_short)}}</span></td>
         <td class="t-price">${{fmtK(card.total_price_rub)}}₽<span class="t-sub">${{scoreBadgeHtml(sc)}} ${{esc(card.meal_type)}}</span></td>
         <td><div class="t-hotel">${{esc(card.hotel_name)}}${{favBadges}}${{mzHtml}}</div><span class="t-sub">${{esc(stars)}} ${{esc(rat)}}${{cityNote}} · ${{bMark}}${{esc(dist)}}${{card.road_km ? " · 🚗" + card.road_km + "км" : ""}}${{card.tco_extra ? " · 🍳RO" : ""}}</span></td>
-        <td style="white-space:nowrap;font-size:10px;">${{esc(card.flight_badge)}} ${{gTag}}<span class="t-sub">${{esc((card.airlines || card.tour_operator || "").slice(0,15))}}</span></td>`;
+        <td style="white-space:nowrap;font-size:10px;">${{esc(card.flight_badge)}} ${{gTag}}<span class="t-sub">${{esc((card.airlines || card.tour_operator || "").slice(0,13))}}${{oneAlTag}}</span></td>`;
       tr.onclick = () => openModal(card, ts, minTco);
       tbody.appendChild(tr);
     }});
@@ -2450,7 +2590,28 @@ function renderFavEditor() {{
   renderFavCategoryEditor("cities", "favCitiesChips", "favCitiesSug", FAV_PRESET_CITIES);
   renderFavCategoryEditor("resorts", "favResortsChips", "favResortsSug", FAV_PRESET_RESORTS);
   renderFavCategoryEditor("airlines", "favAirlinesChips", "favAirlinesSug", FAV_PRESET_AIRLINES);
+  const dBtn = document.getElementById("favDirectBtn");
+  const sBtn = document.getElementById("favSingleAlBtn");
+  if (dBtn) {{
+    dBtn.className = "chip-btn " + (favorites.direct_only ? "fav-on" : "sug");
+    dBtn.textContent = (favorites.direct_only ? "⭐ " : "+ ") + "Прямые рейсы (без пересадок)";
+  }}
+  if (sBtn) {{
+    sBtn.className = "chip-btn " + (favorites.single_airline ? "fav-on" : "sug");
+    sBtn.textContent = (favorites.single_airline ? "⭐ " : "+ ") + "Одной авиакомпанией (единый билет)";
+  }}
 }}
+
+document.getElementById("favDirectBtn").addEventListener("click", () => {{
+  favorites.direct_only = !favorites.direct_only;
+  saveFavorites(favorites.direct_only ? "⭐ Прямые рейсы добавлены в любимые" : "Прямые рейсы убраны из любимых");
+  renderFavEditor();
+}});
+document.getElementById("favSingleAlBtn").addEventListener("click", () => {{
+  favorites.single_airline = !favorites.single_airline;
+  saveFavorites(favorites.single_airline ? "⭐ Рейсы одной авиакомпанией добавлены в любимые" : "Рейсы одной авиакомпанией убраны из любимых");
+  renderFavEditor();
+}});
 
 [
   ["cities", "favCityInp", "favCityAddBtn"],
@@ -2670,11 +2831,36 @@ function openModal(card, runTs, minTco) {{
   const priceSub = card.source === "diy_combo"
     ? `Авиа (5 чел + 2 баг.): <b>~${{fmtRub(card.flight_price_rub)}}</b> · Отель (${{esc(card.rooms_config)}}): <b>${{fmtRub(card.hotel_price_rub)}}</b>`
     : `Оператор: <b>${{esc(card.tour_operator)}}</b> · ${{esc(card.rooms_config)}} · Питание: <b>${{esc(card.meal_type)}}</b>`;
+  let liveToNote = "";
+  if (card.source === "diy_combo" && card.stops === 0) {{
+    const curRun = APP.runs[selectedRunIdx] || APP.runs[APP.runs.length - 1];
+    const alBase = String(card.airlines || "").replace(/\\s*\\(.*?\\)/g, "").trim();
+    if (curRun && alBase && alBase.toLowerCase() !== "прямой тариф") {{
+      const toHits = filterOffers(curRun, card.country).filter((o) => o.source !== "diy_combo" && cardMatchesAirline(o, alBase));
+      if (toHits.length) {{
+        liveToNote = `<div class="sub" style="color:#6ee7b7;font-size:11px;margin-top:3px">📦 Живой 5-местный пакет ТО на ${{esc(alBase)}} в этом замере: от <b>${{fmtRub(toHits[0].total_price_rub)}}</b> (${{toHits[0].nights}}н, ${{esc(toHits[0].meal_type)}}) — удобно сравнить с ценой сборки.</div>`;
+      }}
+    }}
+  }}
   const aviaHint = card.source === "diy_combo"
-    ? `<div class="sub" style="color:#94a3b8;font-size:11px;margin-top:3px">💡 Цена авиа — расчёт на 5 мест по кэшу 1 взр. (±5–8%); прямой рейс часто дешевле на Trip.com, а стыковочный — при покупке 3+2 на Aviasales.</div>`
+    ? `<div class="sub" style="color:#94a3b8;font-size:11px;margin-top:3px">💡 Цена авиа — расчёт на 5 мест по кэшу 1 взр. (±5–8%); прямой рейс часто дешевле на Trip.com, а стыковочный — при покупке 3+2 на Aviasales.</div>${{liveToNote}}`
     : "";
   const fullCheckin = (card.checkin_date || "").match(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})/);
   const checkinLbl = fullCheckin ? `${{fullCheckin[3]}}.${{fullCheckin[2]}}.${{fullCheckin[1]}}` : shortDate(card.checkin_date);
+
+  let marineLine = "";
+  if (card.marine && card.marine.w != null) {{
+    const m = card.marine;
+    const mSt = m.s === "calm" ? "спокойное (комфортно для 7 лет)" : (m.s === "rough" ? "волны / зыбь" : "умеренная волна");
+    const mCol = m.s === "calm" ? "#6ee7b7" : (m.s === "rough" ? "#fca5a5" : "#fde68a");
+    marineLine = `<div style="font-size:11px;color:${{mCol}};margin-top:4px">🌊 Море 25.04–05.05 (Open-Meteo): волна ср. <b>${{m.w}} м</b> (пик ${{m.p}} м)${{m.t != null ? `, вода ~<b>${{m.t}}°C</b>` : ""}} — ${{mSt}}</div>`;
+  }}
+  let osmLine = "";
+  if (card.osm_road) {{
+    osmLine = `<div style="font-size:11px;color:#fca5a5;margin-top:3px">🛣️ OSM-карта: между отелем и пляжем проходит дорога (${{esc(card.osm_road)}})</div>`;
+  }} else if (card.osm_beach_ok) {{
+    osmLine = `<div style="font-size:11px;color:#6ee7b7;margin-top:3px">✅ OSM-карта: проезжей дороги между отелем и пляжем не обнаружено</div>`;
+  }}
 
   sheet.innerHTML = `
     <div class="sheet-head">
@@ -2725,7 +2911,9 @@ function openModal(card, runTs, minTco) {{
     <div class="sheet-box ${{(card.has_shuttle || card.b_acc === "across_road" || card.b_acc === "underpass") ? "warn" : ""}}">
       <div class="box-label">Пляж (${{card.beach_distance_m ? card.beach_distance_m + " м" : "1-я линия"}})</div>
       <div><b>${{esc(card.beach_label || card.beach_badge)}}</b></div>
-      ${{card.beach_quote ? `<div style="font-size:11px;color:#cbd5e1;font-style:italic">«${{esc(card.beach_quote)}}»</div>` : ""}}
+      ${{osmLine}}
+      ${{marineLine}}
+      ${{card.beach_quote ? `<div style="font-size:11px;color:#cbd5e1;font-style:italic;margin-top:3px">«${{esc(card.beach_quote)}}»</div>` : ""}}
     </div>
 
     <div class="sheet-actions">${{actions}}</div>`;
@@ -2743,17 +2931,46 @@ function renderAll() {{
   if (activeTab === "settings") renderSettingsView();
 }}
 
-renderAll();
+async function bootApp() {{
+  const hList = document.getElementById("hotelsList");
+  if (hList) hList.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);">⏳ Загрузка свежих цен…</div>`;
+  try {{
+    const resp = await fetch("./data.json", {{ cache: "no-cache" }});
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    APP = await resp.json();
+    selectedRunIdx = Math.max(0, (APP.runs || []).length - 1);
+    favorites = loadFavorites();
+    renderAll();
+  }} catch (err) {{
+    if (hList) hList.innerHTML = `<div style="padding:18px;text-align:center;color:#fca5a5;">Не удалось загрузить data.json (${{esc(err.message)}}). Проверьте соединение и обновите страницу.</div>`;
+  }}
+}}
+
+bootApp();
 </script>
 </body>
 </html>
 """
+    return html, data_json
 
 
 def main():
     tv_runs = load_json_runs(os.path.join(ROOT_DIR, "data", "history.json"))
     av_runs = load_json_runs(os.path.join(ROOT_DIR, "aviasales", "data", "history.json"))
-    unified = build_unified_runs(tv_runs, av_runs)
+
+    marine_db = MW.load_marine_data(refresh_if_stale=True)
+    osm_ctx = None
+    if _OSM_BEACH:
+        osm_ctx = {
+            "cache": _OSM_BEACH.load_cache(),
+            "net_calls": 0,
+            "max_net": 12,
+            "dirty": False,
+        }
+
+    unified = build_unified_runs(tv_runs, av_runs, marine_db=marine_db, osm_ctx=osm_ctx)
+    if _OSM_BEACH and osm_ctx and osm_ctx.get("dirty"):
+        _OSM_BEACH.save_cache(osm_ctx["cache"])
 
     tv_settings = C.load_settings()
     av_settings = {}
@@ -2767,11 +2984,17 @@ def main():
 
     out_dir = os.path.join(ROOT_DIR, "docs", "combo")
     os.makedirs(out_dir, exist_ok=True)
-    html_out = build_html(unified, tv_settings, av_settings)
+    html_out, data_json = build_html(unified, tv_settings, av_settings)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_out)
+    with open(os.path.join(out_dir, "data.json"), "w", encoding="utf-8") as f:
+        f.write(data_json)
     write_pwa_assets(out_dir)
-    print(f"Собрано объединённое приложение «{APP_NAME}» (docs/combo/index.html + PWA, объединённых срезов: {len(unified)})")
+    print(
+        f"Собрано объединённое приложение «{APP_NAME}» "
+        f"(docs/combo/index.html + data.json + PWA, срезов: {len(unified)}, "
+        f"Open-Meteo зон: {len(marine_db)}, OSM кэш: {len(osm_ctx['cache']) if osm_ctx else 0})"
+    )
 
 
 if __name__ == "__main__":

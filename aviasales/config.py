@@ -2,15 +2,25 @@
 import copy
 import json
 import os
+import sys
 from datetime import datetime
 
 AVIASALES_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(AVIASALES_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from shared_config import (
+    CBR_URL,
+    CITY_ALIASES_BASE,
+    CITY_ALIASES_IATA,
+    KZ_ORIGIN_IATAS,
+    MAX_DEPARTURE_CITIES,
+)
+
 SETTINGS_PATH = os.path.join(AVIASALES_DIR, "settings.json")
 DATA_DIR = os.path.join(AVIASALES_DIR, "data")
 DOCS_DIR = os.path.join(REPO_ROOT, "docs", "aviasales")
-
-MAX_DEPARTURE_CITIES = 20
 
 # Целевые страны в порядке отображения
 COUNTRIES_ORDER = ["Вьетнам", "Таиланд", "Гоа"]
@@ -121,39 +131,7 @@ DEPARTURE_CITIES = {
     "Фергана": "FEG",
 }
 
-KZ_ORIGIN_IATAS = {
-    "SCO", "AKX", "ALA", "NQZ", "GUW", "KGF", "KSN", "KZO",
-    "PWQ", "PPK", "PLX", "HSA", "URA", "UKK", "CIT",
-}
-
-CITY_ALIASES = {
-    "санкт-петербург": "С.Петербург",
-    "спб": "С.Петербург",
-    "питер": "С.Петербург",
-    "нижний новгород": "Н.Новгород",
-    "минеральные воды": "Мин.Воды",
-    "набережные челны": "Наб.Челны",
-    "петропавловск-камчатский": "П.Камчатский",
-    "южно-сахалинск": "Ю.Сахалинск",
-    "караганда": "Караганды",
-    "нур-султан": "Астана",
-    "екб": "Екатеринбург",
-    "нск": "Новосибирск",
-    "мск": "Москва",
-    "svx": "Екатеринбург",
-    "ufa": "Уфа",
-    "cek": "Челябинск",
-    "kzn": "Казань",
-    "ovb": "Новосибирск",
-    "oms": "Омск",
-    "ksn": "Костанай",
-    "akx": "Актобе",
-    "nqz": "Астана",
-    "tse": "Астана",
-    "ala": "Алматы",
-    "mow": "Москва",
-    "led": "С.Петербург",
-}
+CITY_ALIASES = {**CITY_ALIASES_BASE, **CITY_ALIASES_IATA}
 
 # Целевые аэропорты прилёта по странам (с точными координатами WGS84)
 ARRIVAL_AIRPORTS = {
@@ -378,7 +356,6 @@ AVIASALES_PRICE_MATRIX_URL = "https://explore-api.aviasales.com/api/v1/price_mat
 TRAVELPAYOUTS_V3_URL = "https://api.travelpayouts.com/aviasales/v3/prices_for_dates"
 TRIP_LIST_URL = "https://ru.trip.com/hotels/list"
 OSRM_ROUTE_URL = "https://router.project-osrm.org/route/v1/driving"
-CBR_URL = "https://www.cbr-xml-daily.ru/daily_json.js"
 
 # Справочник авиакомпаний (IATA -> название)
 AIRLINES_RU = {

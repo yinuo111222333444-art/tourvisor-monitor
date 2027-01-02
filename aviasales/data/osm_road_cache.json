@@ -1,0 +1,80 @@
+{
+  "12.2268,109.1994": {
+    "checked": true,
+    "road_between": false,
+    "road_name": "",
+    "highway": ""
+  },
+  "16.0493,108.2473": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "Đường Phan Tứ",
+    "highway": "tertiary"
+  },
+  "16.0557,108.2459": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "Đường Nguyễn Văn Thoại",
+    "highway": "secondary"
+  },
+  "7.7750,98.3259": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "ถนนวิเศษ",
+    "highway": "secondary"
+  },
+  "8.6389,98.2495": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "ถนนเพชรเกษม",
+    "highway": "trunk"
+  },
+  "8.6427,98.2477": {
+    "checked": true,
+    "road_between": false,
+    "road_name": "",
+    "highway": ""
+  },
+  "15.5406,73.7580": {
+    "checked": true,
+    "road_between": false,
+    "road_name": "",
+    "highway": ""
+  },
+  "15.6893,73.7043": {
+    "checked": true,
+    "road_between": false,
+    "road_name": "",
+    "highway": ""
+  },
+  "15.2570,73.9204": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "",
+    "highway": "tertiary"
+  },
+  "15.0129,74.0229": {
+    "checked": true,
+    "road_between": false,
+    "road_name": "",
+    "highway": ""
+  },
+  "8.0325,98.8230": {
+    "checked": true,
+    "road_between": false,
+    "road_name": "",
+    "highway": ""
+  },
+  "7.8912,98.2972": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "ถนนทวีวงศ์",
+    "highway": "secondary"
+  },
+  "10.9542,108.2472": {
+    "checked": true,
+    "road_between": true,
+    "road_name": "Nguyễn Đình Chiểu",
+    "highway": "primary"
+  }
+}

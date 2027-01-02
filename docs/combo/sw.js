@@ -1,5 +1,5 @@
-const CACHE_NAME = 'tour-avia-v-cache-v1';
-const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+const CACHE_NAME = 'tour-avia-v-cache-v2';
+const ASSETS = ['./', './index.html', './data.json', './chart.umd.min.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

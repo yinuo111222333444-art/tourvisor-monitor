@@ -3,6 +3,18 @@ import json
 import os
 from datetime import datetime
 
+from shared_config import (
+    CBR_URL,
+    CITY_ALIASES_BASE as CITY_ALIASES,
+    CLASSIC_TOUR_OPERATORS,
+    GDS_PACKAGER_OPERATORS,
+    KZ_CITIES,
+    MAX_DEPARTURE_CITIES,
+    PERSIAN_GULF_AIRLINE_CODES,
+    PERSIAN_GULF_AIRLINE_MARKERS,
+    PERSIAN_GULF_TRANSIT_AIRPORTS,
+)
+
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Проверенные ID стран (https://tourvisor.ru/xml/listdev.php?type=country&format=json)
@@ -12,45 +24,6 @@ COUNTRIES = {
     "Вьетнам": 16,
     "Гоа": 3,
 }
-
-# Запрещённые транзитные хабы Персидского залива и зоны частых закрытий неба (ОАЭ, Катар, Бахрейн, Кувейт, Оман, Саудовская Аравия и др.)
-PERSIAN_GULF_TRANSIT_AIRPORTS = {
-    # ОАЭ
-    "DXB", "DWC", "SHJ", "AUH", "RKT", "FJR", "AAN",
-    # Катар (Доха), Бахрейн, Кувейт, Оман
-    "DOH", "DIA", "BAH", "KWI", "MCT", "SLL",
-    # Саудовская Аравия
-    "RUH", "JED", "DMM", "MED",
-    # Прилегающие хабы Ближнего Востока с частыми ограничениями неба
-    "IKA", "THR", "BGW", "BSR", "AMM", "BEY", "TLV",
-}
-
-PERSIAN_GULF_AIRLINE_MARKERS = (
-    "air arabia", "flydubai", "emirates", "etihad", "qatar",
-    "gulf air", "jazeera", "kuwait", "oman air", "salamair",
-    "saudia", "flynas", "flyadeal", "wizz air abu dhabi",
-)
-PERSIAN_GULF_AIRLINE_CODES = {
-    "G9", "FZ", "EK", "EY", "QR", "GF", "J9", "KU", "WY", "OV", "SV", "XY", "5W", "3L",
-}
-
-# Классические туроператоры с реальными пакетными турами и гарантиями ТО
-CLASSIC_TOUR_OPERATORS = (
-    "sunmar", "coral", "anex", "fun&sun", "fun & sun", "itour",
-    "библио", "biblioglobus", "pegas", "пегас", "tez tour", "тез тур",
-    "selfie travel", "kompas", "компас", "kazunion", "sanat",
-    "fstravel", "troyka", "тройка", "intourist", "интурист",
-)
-
-# Чистые GDS-сборщики (по сути собирают регулярные билеты + отель как Авиасейлс, часто с наценкой)
-GDS_PACKAGER_OPERATORS = (
-    "pac group", "bsi group", "турплатформа", "lets fly", "online express",
-    "onetouch", "russian express", "русский экспресс", "меркурий",
-    "spectrum", "amigo", "амиго", "paks", "пакс", "travelata",
-    "питертур", "арт-тур", "арт тревел", "space travel",
-)
-
-MAX_DEPARTURE_CITIES = 20
 
 # Полный проверенный справочник городов вылета Tourvisor (listdev.php?type=departure)
 CITIES = {
@@ -85,29 +58,6 @@ CITIES = {
     "Ургенч": 133, "Фергана": 128,
     "Варшава": 108, "Вильнюс": 72, "Гданьск": 113, "Катовице": 114,
     "Каунас": 107, "Рига": 81, "Таллин": 111,
-}
-
-# Удобные синонимы названий городов
-CITY_ALIASES = {
-    "санкт-петербург": "С.Петербург",
-    "спб": "С.Петербург",
-    "питер": "С.Петербург",
-    "нижний новгород": "Н.Новгород",
-    "минеральные воды": "Мин.Воды",
-    "набережные челны": "Наб.Челны",
-    "петропавловск-камчатский": "П.Камчатский",
-    "южно-сахалинск": "Ю.Сахалинск",
-    "караганда": "Караганды",
-    "нур-султан": "Астана",
-    "екб": "Екатеринбург",
-    "нск": "Новосибирск",
-    "мск": "Москва",
-}
-
-KZ_CITIES = {
-    "Актау", "Актобе", "Алматы", "Астана", "Атырау", "Караганды",
-    "Костанай", "Кызылорда", "Павлодар", "Петропавловск", "Семей",
-    "Туркестан", "Уральск", "Усть-Каменогорск", "Шымкент",
 }
 
 # Проверенные ID курортов по странам (listdev.php?type=region)
@@ -209,7 +159,6 @@ TV_SEARCH_URL = "https://tourvisor.ru/xml/modsearch.php"
 TV_RESULT_URL = "https://search3.tourvisor.ru/modresult.php"
 TV_ACT_URL = "https://tourvisor.ru/xml/modact.php"
 TV_LIST_URL = "https://tourvisor.ru/xml/listdev.php"
-CBR_URL = "https://www.cbr-xml-daily.ru/daily_json.js"
 
 HTTP_HEADERS = {
     "User-Agent": (

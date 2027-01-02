@@ -62,7 +62,9 @@
   "favorites": {
     "cities": ["Астана"],
     "resorts": ["Дананг", "Самуи"],
-    "airlines": ["Air Astana", "Cathay Pacific"]
+    "airlines": ["Air Astana", "Cathay Pacific"],
+    "direct_only": true,
+    "single_airline": true
   },
   "max_stops": 2,
   "max_layover_hours": 8,
